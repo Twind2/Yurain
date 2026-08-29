@@ -1,0 +1,6 @@
+.DS_Store
+.build-direct/
+.build-yurain/
+dist/
+*.zip
+*.app/
