@@ -457,23 +457,46 @@ NSDictionary *PPKPowerState(void) {
 }
 
 @implementation PPKSleepGuard {
-    IOPMAssertionID _assertionID;
+    IOPMAssertionID _idleAssertionID;
+    IOPMAssertionID _systemAssertionID;
     BOOL _active;
+    BOOL _preventSystemSleep;
 }
 - (BOOL)isActive { return _active; }
-- (BOOL)setActive:(BOOL)active error:(NSError **)error {
-    if (active == _active) return YES;
+- (BOOL)setActive:(BOOL)active preventSystemSleep:(BOOL)preventSystemSleep error:(NSError **)error {
+    if (active == _active && (!active || preventSystemSleep == _preventSystemSleep)) return YES;
+
+    if (_idleAssertionID) IOPMAssertionRelease(_idleAssertionID);
+    if (_systemAssertionID) IOPMAssertionRelease(_systemAssertionID);
+    _idleAssertionID = 0;
+    _systemAssertionID = 0;
+    _active = NO;
+    _preventSystemSleep = NO;
+
     if (active) {
         IOReturn r = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn,
-                                                  CFSTR("Yurain: keeping selected USB devices active"), &_assertionID);
-        _active = r == kIOReturnSuccess;
-        if (!_active && error) *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:r userInfo:nil];
-        return _active;
+                                                  CFSTR("Yurain: keeping selected USB devices active"), &_idleAssertionID);
+        if (r != kIOReturnSuccess) {
+            if (error) *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:r userInfo:nil];
+            return NO;
+        }
+        if (preventSystemSleep) {
+            r = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventSystemSleep, kIOPMAssertionLevelOn,
+                                            CFSTR("Yurain: keeping Mac awake with the lid closed"), &_systemAssertionID);
+            if (r != kIOReturnSuccess) {
+                IOPMAssertionRelease(_idleAssertionID);
+                _idleAssertionID = 0;
+                if (error) *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:r userInfo:nil];
+                return NO;
+            }
+        }
+        _active = YES;
+        _preventSystemSleep = preventSystemSleep;
+        return YES;
     }
-    if (_assertionID) IOPMAssertionRelease(_assertionID);
-    _assertionID = 0; _active = NO; return YES;
+    return YES;
 }
-- (void)dealloc { [self setActive:NO error:nil]; }
+- (void)dealloc { [self setActive:NO preventSystemSleep:NO error:nil]; }
 @end
 
 @implementation PPKUSBObserver {

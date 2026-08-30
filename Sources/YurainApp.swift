@@ -30,6 +30,7 @@ struct PortSnapshot: Identifiable {
     let cableDetails: String
     let deviceLive: Bool
     let guarded: Bool
+    let lidGuarded: Bool
 }
 
 @MainActor
@@ -38,6 +39,8 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     @Published var guardActive = false
     @Published var manualGlobalGuard = false
     @Published var automaticGuardActive = false
+    @Published var manualPreventLidSleep = false
+    @Published var automaticPreventLidSleep = false
     @Published private(set) var onAC = true
     private var batteryPercentage: Int?
     @Published var launchAtLogin = false
@@ -62,6 +65,10 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         get { Set(defaults.stringArray(forKey: "guardedDeviceIdentities") ?? []) }
         set { defaults.set(Array(newValue).sorted(), forKey: "guardedDeviceIdentities") }
     }
+    private var lidGuardedIdentities: Set<String> {
+        get { Set(defaults.stringArray(forKey: "lidGuardedDeviceIdentities") ?? []) }
+        set { defaults.set(Array(newValue).sorted(), forKey: "lidGuardedDeviceIdentities") }
+    }
     var globalGuardRequested: Bool { manualGlobalGuard || automaticGuardActive }
     var guardStatusText: String {
         if guardActive { return onAC ? "已接电 · 保活中" : "电池供电 · 保活中" }
@@ -83,6 +90,15 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         get { defaults.object(forKey: "batteryFloor") == nil ? true : defaults.bool(forKey: "batteryFloor") }
         set { defaults.set(newValue, forKey: "batteryFloor"); applyGuardPolicy(); refresh() }
     }
+    var preventLidSleep: Bool {
+        get { manualPreventLidSleep || automaticPreventLidSleep }
+        set {
+            manualPreventLidSleep = newValue
+            if !newValue { automaticPreventLidSleep = false }
+            defaults.set(manualPreventLidSleep, forKey: "preventLidSleep")
+            applyGuardPolicy()
+        }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One-time migration from the earlier single-target design.
         let legacyTarget = defaults.string(forKey: "targetIdentity") ?? ""
@@ -91,6 +107,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
         defaults.removeObject(forKey: "targetIdentity")
         manualGlobalGuard = defaults.bool(forKey: "manualGlobalGuard")
+        manualPreventLidSleep = defaults.bool(forKey: "preventLidSleep")
         let notifications = UNUserNotificationCenter.current()
         notifications.delegate = self
         notifications.requestAuthorization(options: [.alert, .sound]) { granted, error in
@@ -113,14 +130,16 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     func applicationWillTerminate(_ notification: Notification) {
         if let statusRightClickMonitor { NSEvent.removeMonitor(statusRightClickMonitor) }
-        try? sleepGuard.setActive(false)
+        try? sleepGuard.setActive(false, preventSystemSleep: false)
     }
 
     private func showStatusContextMenu(for event: NSEvent) {
         let menu = NSMenu()
         menu.addItem(withTitle: "关闭屏幕", action: #selector(contextDisplaySleep), keyEquivalent: "")
-        let guardItem = menu.addItem(withTitle: "关闭保活", action: #selector(contextDisableGuard), keyEquivalent: "")
-        guardItem.isEnabled = globalGuardRequested
+        menu.addItem(withTitle: globalGuardRequested ? "关闭保活" : "开启保活",
+                     action: #selector(contextToggleGuard), keyEquivalent: "")
+        menu.addItem(withTitle: preventLidSleep ? "关闭合盖不休眠" : "开启合盖不休眠",
+                     action: #selector(contextTogglePreventLidSleep), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 Yurain", action: #selector(contextQuit), keyEquivalent: "")
         for item in menu.items { item.target = self }
@@ -128,7 +147,8 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
 
     @objc private func contextDisplaySleep() { displaySleep() }
-    @objc private func contextDisableGuard() { disableGuard() }
+    @objc private func contextToggleGuard() { toggleGlobalGuard() }
+    @objc private func contextTogglePreventLidSleep() { preventLidSleep.toggle() }
     @objc private func contextQuit() { NSApp.terminate(nil) }
 
     private func restartTimer() {
@@ -228,20 +248,21 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     private func applyGuardPolicy() {
         let batteryAllowed = !batteryFloor || onAC || (batteryPercentage ?? 100) > 20
         let allowed = (!acOnly || onAC) && batteryAllowed
-        if globalGuardRequested && !allowed {
+        let sleepProtectionRequested = globalGuardRequested || preventLidSleep
+        if sleepProtectionRequested && !allowed {
             guardPauseReason = !onAC && acOnly ? "当前使用电池" : "电量不高于 20%"
         } else {
             guardPauseReason = nil
         }
         do {
-            try sleepGuard.setActive(globalGuardRequested && allowed)
+            try sleepGuard.setActive(sleepProtectionRequested && allowed, preventSystemSleep: preventLidSleep)
             if lastActionError?.hasPrefix("保活启动失败") == true { lastActionError = nil }
         } catch {
             guardPauseReason = "启动失败"
             lastActionError = "保活启动失败：\(error.localizedDescription)"
         }
         guardActive = sleepGuard.isActive
-        if globalGuardRequested && allowed && !guardActive && guardPauseReason == nil {
+        if sleepProtectionRequested && allowed && !guardActive && guardPauseReason == nil {
             guardPauseReason = "系统断言未生效"
         }
     }
@@ -251,6 +272,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                               power: [AnyHashable: Any]) {
         refreshInFlight = false
         let savedGuards = guardedIdentities
+        let savedLidGuards = lidGuardedIdentities
         ports = rawPortRows.compactMap { row in
             let kind = row["kind"] as? String ?? "usb-c"
             let number = (row["displayIndex"] as? NSNumber)?.intValue ?? (row["portNumber"] as? NSNumber)?.intValue ?? 0
@@ -295,7 +317,8 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 cableSummary: row["cableSummary"] as? String ?? "",
                 cableDetails: row["cableDetails"] as? String ?? "暂无线缆详细数据。",
                 deviceLive: deviceLive,
-                guarded: deviceLive && savedGuards.contains(persistentIdentity))
+                guarded: deviceLive && savedGuards.contains(persistentIdentity),
+                lidGuarded: deviceLive && savedLidGuards.contains(persistentIdentity))
         }
         recordChanges(scannedDevices)
         onAC = (power["ac"] as? NSNumber)?.boolValue ?? true
@@ -303,14 +326,20 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         let connectedInstances = Set(ports.filter { $0.connected && !$0.devicePersistentIdentity.isEmpty }
             .map { "\($0.id)|\($0.devicePersistentIdentity)" })
         let liveGuarded = ports.filter { $0.connected && savedGuards.contains($0.devicePersistentIdentity) }
+        let liveLidGuarded = ports.filter { $0.connected && savedLidGuards.contains($0.devicePersistentIdentity) }
         if let previous = lastConnectedDeviceInstances {
             let inserted = connectedInstances.subtracting(previous)
             if liveGuarded.contains(where: { inserted.contains("\($0.id)|\($0.devicePersistentIdentity)") }) {
                 automaticGuardActive = true
             }
+            if liveLidGuarded.contains(where: { inserted.contains("\($0.id)|\($0.devicePersistentIdentity)") }) {
+                automaticPreventLidSleep = true
+            }
             if liveGuarded.isEmpty { automaticGuardActive = false }
+            if liveLidGuarded.isEmpty { automaticPreventLidSleep = false }
         } else {
             automaticGuardActive = !liveGuarded.isEmpty
+            automaticPreventLidSleep = !liveLidGuarded.isEmpty
         }
         lastConnectedDeviceInstances = connectedInstances
         applyGuardPolicy()
@@ -339,6 +368,14 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         refresh()
     }
 
+    func toggleLidGuard(for identity: String) {
+        guard !identity.isEmpty else { return }
+        var saved = lidGuardedIdentities
+        if saved.contains(identity) { saved.remove(identity) } else { saved.insert(identity) }
+        lidGuardedIdentities = saved
+        refresh()
+    }
+
     func toggleGlobalGuard() {
         if globalGuardRequested {
             manualGlobalGuard = false
@@ -347,14 +384,6 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             manualGlobalGuard = true
         }
         defaults.set(manualGlobalGuard, forKey: "manualGlobalGuard")
-        applyGuardPolicy()
-        refresh()
-    }
-
-    func disableGuard() {
-        manualGlobalGuard = false
-        automaticGuardActive = false
-        defaults.set(false, forKey: "manualGlobalGuard")
         applyGuardPolicy()
         refresh()
     }
@@ -432,6 +461,12 @@ struct PortCard: View {
                                 }
                                 .buttonStyle(.plain)
                                 .help(port.guarded ? "点击关闭此设备保活" : "点击开启此设备保活")
+                                Button { model.toggleLidGuard(for: port.devicePersistentIdentity) } label: {
+                                    Label("合盖", systemImage: port.lidGuarded ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption2).foregroundStyle(port.lidGuarded ? .green : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(port.lidGuarded ? "点击取消此设备插入时自动开启合盖不休眠" : "点击设置此设备插入时自动开启合盖不休眠")
                             }
                         }
                     } else {
@@ -638,6 +673,13 @@ struct MenuPanel: View {
                 HStack {
                     Text("端口状态").font(.title3).fontWeight(.semibold)
                     Spacer()
+                    Button { model.preventLidSleep.toggle() } label: {
+                        Label("合盖不休眠", systemImage: model.preventLidSleep ? "laptopcomputer.and.arrow.down" : "laptopcomputer")
+                            .font(.caption)
+                            .foregroundStyle(model.preventLidSleep ? .green : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.preventLidSleep ? "已开启；点击后允许合盖休眠" : "已关闭；点击开启合盖不休眠")
                     Button { model.toggleGlobalGuard() } label: {
                         Label(model.guardStatusText,
                               systemImage: model.guardActive ? "moon.zzz.fill" :
@@ -683,6 +725,8 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                 Toggle("仅接电源时保活", isOn: boolBinding({ model.acOnly }, { model.acOnly = $0 }))
                 Toggle("电量 ≤ 20% 时停止", isOn: boolBinding({ model.batteryFloor }, { model.batteryFloor = $0 }))
+                Toggle("合盖不休眠", isOn: boolBinding({ model.preventLidSleep }, { model.preventLidSleep = $0 }))
+                Text("默认关闭，可手动开启，也可由设备插入偏好触发；部分 Mac 仍会受系统合盖策略限制。").font(.caption).foregroundStyle(.secondary)
                 Text("设备旁的“保活”只记录该设备插入时是否自动开启。顶部“全局保活”只控制当前状态，开关它不会修改任何设备记录。").font(.caption).foregroundStyle(.secondary)
                 }.padding(6)
             }

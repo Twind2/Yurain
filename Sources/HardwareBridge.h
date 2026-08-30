@@ -12,7 +12,7 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *PPKPortSnapshotsWithDevices(NSArray<N
 
 @interface PPKSleepGuard : NSObject
 @property(nonatomic, readonly, getter=isActive) BOOL active;
-- (BOOL)setActive:(BOOL)active error:(NSError **)error;
+- (BOOL)setActive:(BOOL)active preventSystemSleep:(BOOL)preventSystemSleep error:(NSError **)error;
 @end
 
 NS_ASSUME_NONNULL_END
