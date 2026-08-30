@@ -38,7 +38,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     @Published var guardActive = false
     @Published var manualGlobalGuard = false
     @Published var automaticGuardActive = false
-    private var onAC = true
+    @Published private(set) var onAC = true
     private var batteryPercentage: Int?
     @Published var launchAtLogin = false
     @Published var notificationStatus = "检查中…"
@@ -64,17 +64,24 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
     var globalGuardRequested: Bool { manualGlobalGuard || automaticGuardActive }
     var guardStatusText: String {
-        if guardActive { return "全局保活运行中" }
-        if globalGuardRequested { return "保活已暂停 — \(guardPauseReason ?? "系统断言未生效")" }
-        return "全局保活"
+        if guardActive { return onAC ? "已接电 · 保活中" : "电池供电 · 保活中" }
+        if globalGuardRequested {
+            if !onAC && acOnly { return "电池供电 · 保活暂停" }
+            if guardPauseReason == "电量不高于 20%" { return "低电量 · 保活暂停" }
+            if guardPauseReason != nil { return "保活启动失败" }
+            return "正在开启保活…"
+        }
+        return onAC ? "已接电 · 保活关闭" : "电池供电 · 保活关闭"
     }
+    var guardStatusPaused: Bool { globalGuardRequested && !guardActive && guardPauseReason != nil }
+    var guardStatusStarting: Bool { globalGuardRequested && !guardActive && guardPauseReason == nil }
     var acOnly: Bool {
         get { defaults.object(forKey: "acOnly") == nil ? true : defaults.bool(forKey: "acOnly") }
-        set { defaults.set(newValue, forKey: "acOnly"); refresh() }
+        set { defaults.set(newValue, forKey: "acOnly"); applyGuardPolicy(); refresh() }
     }
     var batteryFloor: Bool {
         get { defaults.object(forKey: "batteryFloor") == nil ? true : defaults.bool(forKey: "batteryFloor") }
-        set { defaults.set(newValue, forKey: "batteryFloor"); refresh() }
+        set { defaults.set(newValue, forKey: "batteryFloor"); applyGuardPolicy(); refresh() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One-time migration from the earlier single-target design.
@@ -218,6 +225,27 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
     }
 
+    private func applyGuardPolicy() {
+        let batteryAllowed = !batteryFloor || onAC || (batteryPercentage ?? 100) > 20
+        let allowed = (!acOnly || onAC) && batteryAllowed
+        if globalGuardRequested && !allowed {
+            guardPauseReason = !onAC && acOnly ? "当前使用电池" : "电量不高于 20%"
+        } else {
+            guardPauseReason = nil
+        }
+        do {
+            try sleepGuard.setActive(globalGuardRequested && allowed)
+            if lastActionError?.hasPrefix("保活启动失败") == true { lastActionError = nil }
+        } catch {
+            guardPauseReason = "启动失败"
+            lastActionError = "保活启动失败：\(error.localizedDescription)"
+        }
+        guardActive = sleepGuard.isActive
+        if globalGuardRequested && allowed && !guardActive && guardPauseReason == nil {
+            guardPauseReason = "系统断言未生效"
+        }
+    }
+
     private func applyRefresh(devices scannedDevices: [[AnyHashable: Any]],
                               portRows rawPortRows: [[AnyHashable: Any]],
                               power: [AnyHashable: Any]) {
@@ -285,20 +313,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             automaticGuardActive = !liveGuarded.isEmpty
         }
         lastConnectedDeviceInstances = connectedInstances
-        let batteryAllowed = !batteryFloor || onAC || (batteryPercentage ?? 100) > 20
-        let allowed = (!acOnly || onAC) && batteryAllowed
-        if globalGuardRequested && !allowed {
-            guardPauseReason = !onAC && acOnly ? "当前使用电池" : "电量不高于 20%"
-        } else { guardPauseReason = nil }
-        do {
-            try sleepGuard.setActive(globalGuardRequested && allowed)
-            if lastActionError?.hasPrefix("保活启动失败") == true { lastActionError = nil }
-        } catch {
-            guardPauseReason = "启动失败"
-            lastActionError = "保活启动失败：\(error.localizedDescription)"
-        }
-        guardActive = sleepGuard.isActive
-        if globalGuardRequested && allowed && !guardActive && guardPauseReason == nil { guardPauseReason = "系统断言未生效" }
+        applyGuardPolicy()
         launchAtLogin = SMAppService.mainApp.status == .enabled
         if refreshPending { refreshPending = false; refresh() }
     }
@@ -332,6 +347,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             manualGlobalGuard = true
         }
         defaults.set(manualGlobalGuard, forKey: "manualGlobalGuard")
+        applyGuardPolicy()
         refresh()
     }
 
@@ -339,6 +355,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         manualGlobalGuard = false
         automaticGuardActive = false
         defaults.set(false, forKey: "manualGlobalGuard")
+        applyGuardPolicy()
         refresh()
     }
 
@@ -622,8 +639,14 @@ struct MenuPanel: View {
                     Text("端口状态").font(.title3).fontWeight(.semibold)
                     Spacer()
                     Button { model.toggleGlobalGuard() } label: {
-                        Label(model.guardStatusText, systemImage: model.guardActive ? "moon.zzz.fill" : (model.globalGuardRequested ? "pause.circle.fill" : "moon.zzz"))
-                            .font(.caption).foregroundStyle(model.guardActive ? .green : (model.globalGuardRequested ? .orange : .secondary))
+                        Label(model.guardStatusText,
+                              systemImage: model.guardActive ? "moon.zzz.fill" :
+                                (model.guardStatusPaused ? "pause.circle.fill" :
+                                    (model.guardStatusStarting ? "hourglass" : "moon.zzz")))
+                            .font(.caption)
+                            .foregroundStyle(model.guardActive ? .green :
+                                (model.guardStatusPaused ? .orange :
+                                    (model.guardStatusStarting ? .blue : .secondary)))
                     }
                     .buttonStyle(.plain)
                     .help("只控制当前全局保活，不修改设备的自动保活设置")

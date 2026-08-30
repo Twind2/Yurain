@@ -6,7 +6,7 @@
 
 Yurain 是一款轻量的 macOS 菜单栏工具，用来查看 USB‑C 与 MagSafe 端口状态、读取系统公开的线缆能力，并按设备偏好阻止 Mac 因空闲而自动睡眠。
 
-> 当前版本：1.0.2 · 支持 macOS 13 及以上 · Apple Silicon
+> 当前版本：1.0.3 · 支持 macOS 13 及以上 · Apple Silicon
 
 ## 功能
 
