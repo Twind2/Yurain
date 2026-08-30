@@ -3,23 +3,13 @@ import AppKit
 import ServiceManagement
 @preconcurrency import UserNotifications
 
-struct USBDevice: Identifiable, Hashable {
-    let id: String
-    let detail: String
-
-    static func == (lhs: USBDevice, rhs: USBDevice) -> Bool { lhs.id == rhs.id && lhs.detail == rhs.detail }
-    func hash(into hasher: inout Hasher) { hasher.combine(id); hasher.combine(detail) }
-}
-
-struct PortSnapshot: Identifiable, Hashable {
+struct PortSnapshot: Identifiable {
     let id: String
     let kind: String
     let number: Int
-    let title: String
     let connected: Bool
     let role: String
     let deviceName: String
-    let deviceIdentity: String
     let devicePersistentIdentity: String
     let hasUSBData: Bool
     let hasThunderbolt: Bool
@@ -44,13 +34,12 @@ struct PortSnapshot: Identifiable, Hashable {
 
 @MainActor
 final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
-    @Published var devices: [USBDevice] = []
     @Published var ports: [PortSnapshot] = []
     @Published var guardActive = false
     @Published var manualGlobalGuard = false
     @Published var automaticGuardActive = false
-    @Published var onAC = true
-    @Published var batteryPercentage: Int?
+    private var onAC = true
+    private var batteryPercentage: Int?
     @Published var launchAtLogin = false
     @Published var notificationStatus = "检查中…"
     @Published var guardPauseReason: String?
@@ -65,7 +54,6 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     private var refreshPending = false
     private var menuVisible = false
     private var statusRightClickMonitor: Any?
-    private var rawDevices: [[AnyHashable: Any]] = []
     private var lastIdentities: Set<String>?
     private var lastDeviceNames: [String: String] = [:]
     private var lastConnectedDeviceInstances: Set<String>?
@@ -156,11 +144,12 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         if visible { refresh() }
     }
 
-    private func recordChanges() {
-        let current = Set(devices.map(\.id))
-        // Reduce defensively: malformed hardware must never be able to trigger
-        // Dictionary(uniqueKeysWithValues:)'s duplicate-key fatal error.
-        let names = devices.reduce(into: [String: String]()) { $0[$1.id] = $1.detail }
+    private func recordChanges(_ rows: [[AnyHashable: Any]]) {
+        let names = rows.reduce(into: [String: String]()) { result, row in
+            guard let identity = row["identity"] as? String else { return }
+            result[identity] = row["detail"] as? String ?? identity
+        }
+        let current = Set(names.keys)
         // The first scan is a baseline, not a batch of newly attached devices.
         // This prevents false notifications/events every time the app launches.
         guard let previous = lastIdentities else { lastIdentities = current; lastDeviceNames = names; return }
@@ -233,16 +222,10 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                               portRows rawPortRows: [[AnyHashable: Any]],
                               power: [AnyHashable: Any]) {
         refreshInFlight = false
-        rawDevices = scannedDevices
-        devices = rawDevices.compactMap { row in
-            guard let id = row["identity"] as? String else { return nil }
-            return USBDevice(id: id, detail: row["detail"] as? String ?? id)
-        }
         let savedGuards = guardedIdentities
         ports = rawPortRows.compactMap { row in
             let kind = row["kind"] as? String ?? "usb-c"
             let number = (row["displayIndex"] as? NSNumber)?.intValue ?? (row["portNumber"] as? NSNumber)?.intValue ?? 0
-            let deviceIdentity = row["deviceIdentity"] as? String ?? ""
             let persistentIdentity = row["devicePersistentIdentity"] as? String ?? ""
             let deviceVendor = (row["deviceVendor"] as? NSNumber)?.intValue ?? 0
             let deviceProduct = (row["deviceProduct"] as? NSNumber)?.intValue ?? 0
@@ -251,7 +234,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             // HPM transport nodes can remain stale briefly after hot-plug. A
             // device is live only when the independent IOUSBHostDevice scan
             // confirms the same serial, or (without serial) VID/PID + name.
-            let deviceLive = rawDevices.contains { device in
+            let deviceLive = scannedDevices.contains { device in
                 let rawVendor = (device["vendor"] as? NSNumber)?.intValue ?? -1
                 let rawProduct = (device["product"] as? NSNumber)?.intValue ?? -1
                 let rawSerial = device["serial"] as? String ?? ""
@@ -264,8 +247,8 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             let rawRole = row["role"] as? String ?? "unknown"
             return PortSnapshot(
                 id: portID, kind: kind, number: number,
-                title: row["title"] as? String ?? "端口", connected: (row["connected"] as? NSNumber)?.boolValue ?? false,
-                role: rawRole, deviceName: row["deviceName"] as? String ?? "", deviceIdentity: deviceIdentity,
+                connected: (row["connected"] as? NSNumber)?.boolValue ?? false,
+                role: rawRole, deviceName: row["deviceName"] as? String ?? "",
                 devicePersistentIdentity: persistentIdentity,
                 hasUSBData: (row["hasUSBData"] as? NSNumber)?.boolValue ?? false,
                 hasThunderbolt: (row["hasThunderbolt"] as? NSNumber)?.boolValue ?? false,
@@ -286,15 +269,15 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 deviceLive: deviceLive,
                 guarded: deviceLive && savedGuards.contains(persistentIdentity))
         }
-        recordChanges()
+        recordChanges(scannedDevices)
         onAC = (power["ac"] as? NSNumber)?.boolValue ?? true
         batteryPercentage = (power["percentage"] as? NSNumber)?.intValue
         let connectedInstances = Set(ports.filter { $0.connected && !$0.devicePersistentIdentity.isEmpty }
-            .map { "\($0.id)|\($0.devicePersistentIdentity)|\($0.deviceIdentity)" })
+            .map { "\($0.id)|\($0.devicePersistentIdentity)" })
         let liveGuarded = ports.filter { $0.connected && savedGuards.contains($0.devicePersistentIdentity) }
         if let previous = lastConnectedDeviceInstances {
             let inserted = connectedInstances.subtracting(previous)
-            if liveGuarded.contains(where: { inserted.contains("\($0.id)|\($0.devicePersistentIdentity)|\($0.deviceIdentity)") }) {
+            if liveGuarded.contains(where: { inserted.contains("\($0.id)|\($0.devicePersistentIdentity)") }) {
                 automaticGuardActive = true
             }
             if liveGuarded.isEmpty { automaticGuardActive = false }
@@ -408,7 +391,7 @@ struct PortCard: View {
             return "外接设备"
         }
         if port.isPowerSink { return "电源输入候选（当前来源未确定）" }
-        return port.connected ? "已连接，角色未确定" : "未连接"
+        return "已连接，角色未确定"
     }
     var icon: String {
         if port.kind == "magsafe" { return "battery.100percent.bolt" }
@@ -422,16 +405,21 @@ struct PortCard: View {
                 Image(systemName: icon).font(.title2).foregroundStyle(accent)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(displayTitle).font(.headline).lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(roleText).font(.caption).foregroundStyle(accent)
-                        if port.deviceLive && !port.devicePersistentIdentity.isEmpty && (port.hasUSBData || port.hasThunderbolt) {
-                            Button { model.toggleGuard(for: port.devicePersistentIdentity) } label: {
-                                Label("保活", systemImage: port.guarded ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption2).foregroundStyle(port.guarded ? .green : .secondary)
+                    if port.connected {
+                        HStack(spacing: 6) {
+                            Text(roleText).font(.caption).foregroundStyle(accent)
+                            if port.deviceLive && !port.devicePersistentIdentity.isEmpty && (port.hasUSBData || port.hasThunderbolt) {
+                                Button { model.toggleGuard(for: port.devicePersistentIdentity) } label: {
+                                    Label("保活", systemImage: port.guarded ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption2).foregroundStyle(port.guarded ? .green : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(port.guarded ? "点击关闭此设备保活" : "点击开启此设备保活")
                             }
-                            .buttonStyle(.plain)
-                            .help(port.guarded ? "点击关闭此设备保活" : "点击开启此设备保活")
                         }
+                    } else {
+                        Label("端口未连接", systemImage: "cable.connector")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
@@ -449,19 +437,21 @@ struct PortCard: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             } else if port.role == "external" {
-                if !port.speedText.isEmpty { Text(port.speedText).font(.caption).foregroundStyle(.secondary) }
                 HStack(spacing: 18) {
                     Metric(value: port.actualPower > 0 ? String(format: "%.2f W", port.actualPower) : "未公开", label: "Mac 输出")
                     Metric(value: port.actualVoltage > 0 ? String(format: "%.2f V", port.actualVoltage) : "—", label: "端口电压")
                     Metric(value: port.actualCurrent > 0 ? String(format: "%.3f A", port.actualCurrent) : "—", label: "端口电流")
                 }
-                Text("协议：\(port.protocols.isEmpty ? "未公开" : port.protocols) · 插头：\(port.orientation)")
-                    .font(.caption2).foregroundStyle(.secondary)
             } else if port.connected {
                 Text("检测到 CC 连接，但系统没有公开足够信息来判定数据或供电角色。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if port.kind == "usb-c" || port.connected {
+            if port.kind == "usb-c" && port.connected {
+                let speed = port.speedText.isEmpty ? "未公开" : port.speedText
+                Text("速率：\(speed) · 协议：\(port.protocols.isEmpty ? "未公开" : port.protocols) · 插头：\(port.orientation)")
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if port.connected {
                 Button(action: showCable) {
                     HStack {
                         Image(systemName: port.kind == "magsafe" ? "powerplug" : "cable.connector")
