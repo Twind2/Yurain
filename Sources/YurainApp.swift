@@ -20,6 +20,12 @@ struct PortSnapshot: Identifiable, Hashable {
     let role: String
     let deviceName: String
     let deviceIdentity: String
+    let devicePersistentIdentity: String
+    let hasUSBData: Bool
+    let hasThunderbolt: Bool
+    let hasDisplayPort: Bool
+    let isPowerSink: Bool
+    let isPowerSource: Bool
     let protocols: String
     let speedText: String
     let orientation: String
@@ -47,22 +53,33 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     @Published var batteryPercentage: Int?
     @Published var launchAtLogin = false
     @Published var notificationStatus = "检查中…"
+    @Published var guardPauseReason: String?
+    @Published var lastActionError: String?
 
     private let defaults = UserDefaults.standard
     private let sleepGuard = PPKSleepGuard()
     private var timer: Timer?
+    private var usbObserver: PPKUSBObserver?
+    private let scanQueue = DispatchQueue(label: "app.yurain.hardware-scan", qos: .utility)
+    private var refreshInFlight = false
+    private var refreshPending = false
+    private var menuVisible = false
     private var statusRightClickMonitor: Any?
     private var rawDevices: [[AnyHashable: Any]] = []
     private var lastIdentities: Set<String>?
     private var lastDeviceNames: [String: String] = [:]
-    private var lastLiveGuardedIdentities: Set<String> = []
-    private var didScanGuardedDevices = false
+    private var lastConnectedDeviceInstances: Set<String>?
     private var settingsWindow: NSWindow?
     private var guardedIdentities: Set<String> {
         get { Set(defaults.stringArray(forKey: "guardedDeviceIdentities") ?? []) }
         set { defaults.set(Array(newValue).sorted(), forKey: "guardedDeviceIdentities") }
     }
     var globalGuardRequested: Bool { manualGlobalGuard || automaticGuardActive }
+    var guardStatusText: String {
+        if guardActive { return "全局保活运行中" }
+        if globalGuardRequested { return "保活已暂停 — \(guardPauseReason ?? "系统断言未生效")" }
+        return "全局保活"
+    }
     var acOnly: Bool {
         get { defaults.object(forKey: "acOnly") == nil ? true : defaults.bool(forKey: "acOnly") }
         set { defaults.set(newValue, forKey: "acOnly"); refresh() }
@@ -88,6 +105,9 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
         refresh()
         restartTimer()
+        usbObserver = PPKUSBObserver { [weak self] in
+            DispatchQueue.main.async { self?.refresh() }
+        }
         statusRightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
             let windowClass = event.window.map { String(describing: type(of: $0)) } ?? ""
             guard windowClass.localizedCaseInsensitiveContains("status") else { return event }
@@ -118,8 +138,9 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     private func restartTimer() {
         timer?.invalidate()
-        // HPM property changes do not reliably emit notifications, so poll fast.
-        let nextTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+        // USB notifications handle insertion/removal. Poll slowly in the
+        // background and only use live telemetry cadence while the panel is open.
+        let nextTimer = Timer(timeInterval: menuVisible ? 0.5 : 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
         // MenuBarExtra enters event-tracking modes while its popover is open.
@@ -128,9 +149,18 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         timer = nextTimer
     }
 
+    func setMenuVisible(_ visible: Bool) {
+        guard menuVisible != visible else { return }
+        menuVisible = visible
+        restartTimer()
+        if visible { refresh() }
+    }
+
     private func recordChanges() {
         let current = Set(devices.map(\.id))
-        let names = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0.detail) })
+        // Reduce defensively: malformed hardware must never be able to trigger
+        // Dictionary(uniqueKeysWithValues:)'s duplicate-key fatal error.
+        let names = devices.reduce(into: [String: String]()) { $0[$1.id] = $1.detail }
         // The first scan is a baseline, not a batch of newly attached devices.
         // This prevents false notifications/events every time the app launches.
         guard let previous = lastIdentities else { lastIdentities = current; lastDeviceNames = names; return }
@@ -187,52 +217,33 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
 
     func refresh() {
-        rawDevices = PPKScanUSBDevices()
+        if refreshInFlight { refreshPending = true; return }
+        refreshInFlight = true
+        scanQueue.async { [weak self] in
+            let scannedDevices = PPKScanUSBDevices()
+            let scannedPorts = PPKPortSnapshotsWithDevices(scannedDevices)
+            let power = PPKPowerState()
+            DispatchQueue.main.async {
+                self?.applyRefresh(devices: scannedDevices, portRows: scannedPorts, power: power)
+            }
+        }
+    }
+
+    private func applyRefresh(devices scannedDevices: [[AnyHashable: Any]],
+                              portRows rawPortRows: [[AnyHashable: Any]],
+                              power: [AnyHashable: Any]) {
+        refreshInFlight = false
+        rawDevices = scannedDevices
         devices = rawDevices.compactMap { row in
             guard let id = row["identity"] as? String else { return nil }
             return USBDevice(id: id, detail: row["detail"] as? String ?? id)
         }
         let savedGuards = guardedIdentities
-        let rawPortRows = PPKPortSnapshots()
-        var identityWinner: [String: Int] = [:]
-        func evidenceScore(_ row: [AnyHashable: Any]) -> Int {
-            let protocols = row["protocols"] as? String ?? ""
-            let speed = row["speedText"] as? String ?? ""
-            var score = ((row["connected"] as? NSNumber)?.boolValue ?? false) ? 10 : 0
-            if protocols.contains("USB2") || protocols.contains("USB3") || protocols.contains("CIO") { score += 100 }
-            if !speed.isEmpty { score += 20 }
-            if ((row["actualPowerW"] as? NSNumber)?.doubleValue ?? 0) > 0 { score += 30 }
-            return score
-        }
-        for (index, row) in rawPortRows.enumerated() {
-            let identity = row["deviceIdentity"] as? String ?? ""
-            guard !identity.isEmpty else { continue }
-            if let old = identityWinner[identity] {
-                if evidenceScore(row) > evidenceScore(rawPortRows[old]) { identityWinner[identity] = index }
-            } else { identityWinner[identity] = index }
-        }
-        ports = rawPortRows.enumerated().compactMap { index, raw in
-            var row = raw
-            let candidateIdentity = row["deviceIdentity"] as? String ?? ""
-            if !candidateIdentity.isEmpty, identityWinner[candidateIdentity] != index {
-                row["connected"] = false
-                row["role"] = "disconnected"
-                row["deviceName"] = ""
-                row["deviceIdentity"] = ""
-                row["deviceVendor"] = 0
-                row["deviceProduct"] = 0
-                row["deviceSerial"] = ""
-                row["protocols"] = ""
-                row["speedText"] = ""
-                row["actualVoltageV"] = 0
-                row["actualCurrentA"] = 0
-                row["actualPowerW"] = 0
-                row["cableSummary"] = "未检测到线缆"
-                row["cableDetails"] = "暂无线缆详细数据。"
-            }
+        ports = rawPortRows.compactMap { row in
             let kind = row["kind"] as? String ?? "usb-c"
             let number = (row["displayIndex"] as? NSNumber)?.intValue ?? (row["portNumber"] as? NSNumber)?.intValue ?? 0
             let deviceIdentity = row["deviceIdentity"] as? String ?? ""
+            let persistentIdentity = row["devicePersistentIdentity"] as? String ?? ""
             let deviceVendor = (row["deviceVendor"] as? NSNumber)?.intValue ?? 0
             let deviceProduct = (row["deviceProduct"] as? NSNumber)?.intValue ?? 0
             let deviceSerial = row["deviceSerial"] as? String ?? ""
@@ -255,6 +266,12 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 id: portID, kind: kind, number: number,
                 title: row["title"] as? String ?? "端口", connected: (row["connected"] as? NSNumber)?.boolValue ?? false,
                 role: rawRole, deviceName: row["deviceName"] as? String ?? "", deviceIdentity: deviceIdentity,
+                devicePersistentIdentity: persistentIdentity,
+                hasUSBData: (row["hasUSBData"] as? NSNumber)?.boolValue ?? false,
+                hasThunderbolt: (row["hasThunderbolt"] as? NSNumber)?.boolValue ?? false,
+                hasDisplayPort: (row["hasDisplayPort"] as? NSNumber)?.boolValue ?? false,
+                isPowerSink: (row["isPowerSink"] as? NSNumber)?.boolValue ?? (rawRole == "power-input"),
+                isPowerSource: (row["isPowerSource"] as? NSNumber)?.boolValue ?? false,
                 protocols: row["protocols"] as? String ?? "",
                 speedText: row["speedText"] as? String ?? "", orientation: row["orientation"] as? String ?? "未知",
                 actualVoltage: (row["actualVoltageV"] as? NSNumber)?.doubleValue ?? 0,
@@ -267,31 +284,40 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 cableSummary: row["cableSummary"] as? String ?? "",
                 cableDetails: row["cableDetails"] as? String ?? "暂无线缆详细数据。",
                 deviceLive: deviceLive,
-                guarded: deviceLive && savedGuards.contains(deviceIdentity))
+                guarded: deviceLive && savedGuards.contains(persistentIdentity))
         }
         recordChanges()
-        let power = PPKPowerState()
         onAC = (power["ac"] as? NSNumber)?.boolValue ?? true
         batteryPercentage = (power["percentage"] as? NSNumber)?.intValue
-        // Use physical CC connection + saved identity for automation. The
-        // independent USB scan can briefly disappear while a device
-        // re-enumerates; treating that as unplug/replug would undo a manual
-        // global-off choice without a real insertion.
-        let liveGuarded = Set(ports.filter { $0.connected && savedGuards.contains($0.deviceIdentity) }.map(\.deviceIdentity))
-        if !didScanGuardedDevices {
-            // A marked device already present at launch counts as an insertion.
-            automaticGuardActive = !liveGuarded.isEmpty
-            didScanGuardedDevices = true
+        let connectedInstances = Set(ports.filter { $0.connected && !$0.devicePersistentIdentity.isEmpty }
+            .map { "\($0.id)|\($0.devicePersistentIdentity)|\($0.deviceIdentity)" })
+        let liveGuarded = ports.filter { $0.connected && savedGuards.contains($0.devicePersistentIdentity) }
+        if let previous = lastConnectedDeviceInstances {
+            let inserted = connectedInstances.subtracting(previous)
+            if liveGuarded.contains(where: { inserted.contains("\($0.id)|\($0.devicePersistentIdentity)|\($0.deviceIdentity)") }) {
+                automaticGuardActive = true
+            }
+            if liveGuarded.isEmpty { automaticGuardActive = false }
         } else {
-            if !liveGuarded.subtracting(lastLiveGuardedIdentities).isEmpty { automaticGuardActive = true }
-            if liveGuarded.isEmpty && !lastLiveGuardedIdentities.isEmpty { automaticGuardActive = false }
+            automaticGuardActive = !liveGuarded.isEmpty
         }
-        lastLiveGuardedIdentities = liveGuarded
+        lastConnectedDeviceInstances = connectedInstances
         let batteryAllowed = !batteryFloor || onAC || (batteryPercentage ?? 100) > 20
         let allowed = (!acOnly || onAC) && batteryAllowed
-        _ = try? sleepGuard.setActive(globalGuardRequested && allowed)
+        if globalGuardRequested && !allowed {
+            guardPauseReason = !onAC && acOnly ? "当前使用电池" : "电量不高于 20%"
+        } else { guardPauseReason = nil }
+        do {
+            try sleepGuard.setActive(globalGuardRequested && allowed)
+            if lastActionError?.hasPrefix("保活启动失败") == true { lastActionError = nil }
+        } catch {
+            guardPauseReason = "启动失败"
+            lastActionError = "保活启动失败：\(error.localizedDescription)"
+        }
         guardActive = sleepGuard.isActive
+        if globalGuardRequested && allowed && !guardActive && guardPauseReason == nil { guardPauseReason = "系统断言未生效" }
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        if refreshPending { refreshPending = false; refresh() }
     }
 
     func showSettings() {
@@ -341,8 +367,18 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
 
     func displaySleep() {
-        let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); task.arguments = ["displaysleepnow"]; try? task.run()
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        task.arguments = ["displaysleepnow"]
+        task.terminationHandler = { [weak self] process in
+            guard process.terminationStatus != 0 else { return }
+            DispatchQueue.main.async { self?.lastActionError = "熄屏失败：pmset 返回状态 \(process.terminationStatus)" }
+        }
+        do { try task.run() }
+        catch { lastActionError = "熄屏失败：\(error.localizedDescription)" }
     }
+
+    func clearActionError() { lastActionError = nil }
 
 }
 
@@ -361,8 +397,17 @@ struct PortCard: View {
         return port.connected ? .orange : .secondary
     }
     var roleText: String {
-        if port.role == "power-input" { return "Mac 充电输入" }
-        if port.role == "external" { return "外接设备" }
+        if port.role == "power-input" {
+            let extras = [port.hasUSBData ? "USB 数据" : nil, port.hasThunderbolt ? "雷雳" : nil,
+                          port.hasDisplayPort ? "显示" : nil].compactMap { $0 }
+            return extras.isEmpty ? "Mac 充电输入" : "Mac 充电输入 + \(extras.joined(separator: " + "))"
+        }
+        if port.role == "external" {
+            if port.isPowerSink { return "外接设备 + 电源输入候选" }
+            if port.isPowerSource { return "外接设备 · Mac 向其供电" }
+            return "外接设备"
+        }
+        if port.isPowerSink { return "电源输入候选（当前来源未确定）" }
         return port.connected ? "已连接，角色未确定" : "未连接"
     }
     var icon: String {
@@ -379,8 +424,8 @@ struct PortCard: View {
                     Text(displayTitle).font(.headline).lineLimit(1)
                     HStack(spacing: 6) {
                         Text(roleText).font(.caption).foregroundStyle(accent)
-                        if port.role == "external" && port.deviceLive && !port.deviceIdentity.isEmpty {
-                            Button { model.toggleGuard(for: port.deviceIdentity) } label: {
+                        if port.deviceLive && !port.devicePersistentIdentity.isEmpty && (port.hasUSBData || port.hasThunderbolt) {
+                            Button { model.toggleGuard(for: port.devicePersistentIdentity) } label: {
                                 Label("保活", systemImage: port.guarded ? "checkmark.circle.fill" : "circle")
                                     .font(.caption2).foregroundStyle(port.guarded ? .green : .secondary)
                             }
@@ -420,7 +465,7 @@ struct PortCard: View {
                 Button(action: showCable) {
                     HStack {
                         Image(systemName: port.kind == "magsafe" ? "powerplug" : "cable.connector")
-                        Text(port.cableSummary.isEmpty ? "未检测到线缆" : port.cableSummary.replacingOccurrences(of: "未检测到 E‑Marker（常见于 3A/60W 以下线缆）", with: "未检测到线缆")).lineLimit(2)
+                        Text(port.cableSummary.isEmpty ? (port.connected ? "线缆信息暂不可用" : "端口未连接") : port.cableSummary).lineLimit(2)
                         Spacer(); Image(systemName: "chevron.right")
                     }
                         .font(.caption2).foregroundStyle(.secondary)
@@ -482,8 +527,12 @@ struct CableDetailView: View {
         var rows: [String] = []
         let connectedName = port.deviceName.isEmpty ? (port.role == "power-input" ? "电源适配器" : "USB‑C 设备") : port.deviceName
         rows.append("已连接设备：\(connectedName)")
-        if port.cableDetails.contains("系统未返回") || port.cableSummary.contains("未检测到 E‑Marker") {
-            rows.append("未检测到线缆")
+        if !port.connected {
+            rows.append("端口未连接")
+        } else if port.cableSummary.contains("未检测到 E‑Marker") {
+            rows.append("已连接，但未发现 E‑Marker（普通 3 A / 60 W 线缆常见）")
+        } else if port.cableDetails.contains("系统未返回") || port.cableSummary.contains("暂不可用") {
+            rows.append("已连接，线缆身份信息暂不可用")
         } else {
             rows.append("线缆带有 E‑Marker 芯片，会声明自身能力")
         }
@@ -583,8 +632,8 @@ struct MenuPanel: View {
                     Text("端口状态").font(.title3).fontWeight(.semibold)
                     Spacer()
                     Button { model.toggleGlobalGuard() } label: {
-                        Label(model.globalGuardRequested ? "全局保活中" : "全局保活", systemImage: model.globalGuardRequested ? "moon.zzz.fill" : "moon.zzz")
-                            .font(.caption).foregroundStyle(model.globalGuardRequested ? .green : .secondary)
+                        Label(model.guardStatusText, systemImage: model.guardActive ? "moon.zzz.fill" : (model.globalGuardRequested ? "pause.circle.fill" : "moon.zzz"))
+                            .font(.caption).foregroundStyle(model.guardActive ? .green : (model.globalGuardRequested ? .orange : .secondary))
                     }
                     .buttonStyle(.plain)
                     .help("只控制当前全局保活，不修改设备的自动保活设置")
@@ -595,12 +644,20 @@ struct MenuPanel: View {
                 }
 
                 Divider()
+                if let error = model.lastActionError {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.caption)
+                        Spacer(); Button("关闭") { model.clearActionError() }.buttonStyle(.plain)
+                    }
+                }
                 HStack { Button("立即熄灭屏幕") { model.displaySleep() }; Button("设置…") { model.showSettings() }; Spacer(); Button("退出") { NSApp.terminate(nil) } }
                 }
                 .padding(14)
                 .frame(width: 460)
             }
         }
+        .onAppear { model.setMenuVisible(true) }
+        .onDisappear { model.setMenuVisible(false) }
     }
 }
 

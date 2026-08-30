@@ -5,6 +5,11 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSArray<NSDictionary *> *PPKScanUSBDevices(void);
 FOUNDATION_EXPORT NSDictionary *PPKPowerState(void);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *PPKPortSnapshots(void);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *PPKPortSnapshotsWithDevices(NSArray<NSDictionary *> *devices);
+
+@interface PPKUSBObserver : NSObject
+- (instancetype)initWithHandler:(dispatch_block_t)handler;
+@end
 
 @interface PPKSleepGuard : NSObject
 @property(nonatomic, readonly, getter=isActive) BOOL active;

@@ -19,6 +19,27 @@ static NSString *PPKSpeedText(NSNumber *speed) {
     }
 }
 
+static NSString *PPKNormalized(NSString *value) {
+    if (![value isKindOfClass:NSString.class]) return @"";
+    return [[value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+}
+
+static NSString *PPKDeviceFingerprint(NSNumber *vendor, NSNumber *product, NSString *serial, NSString *name) {
+    if (!vendor || !product) return @"";
+    NSString *serialKey = PPKNormalized(serial);
+    if (serialKey.length) return [NSString stringWithFormat:@"%04X:%04X:serial:%@", vendor.unsignedIntValue, product.unsignedIntValue, serialKey];
+    NSString *nameKey = PPKNormalized(name);
+    return nameKey.length ? [NSString stringWithFormat:@"%04X:%04X:name:%@", vendor.unsignedIntValue, product.unsignedIntValue, nameKey] : @"";
+}
+
+static NSString *PPKInstanceIdentity(NSNumber *vendor, NSNumber *product, NSString *serial, NSString *path) {
+    // Hardware serials are not trustworthy unique keys. The registry path makes
+    // this an identity for one physical attachment instance and prevents a
+    // duplicate serial from becoming a duplicate Swift Dictionary key.
+    return [NSString stringWithFormat:@"%04X:%04X:%@:%@", vendor.unsignedIntValue, product.unsignedIntValue,
+            PPKNormalized(serial).length ? PPKNormalized(serial) : @"no-serial", path.length ? path : @"unknown-path"];
+}
+
 NSArray<NSDictionary *> *PPKScanUSBDevices(void) {
     io_iterator_t iterator = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &iterator) != KERN_SUCCESS) return @[];
@@ -38,13 +59,12 @@ NSArray<NSDictionary *> *PPKScanUSBDevices(void) {
             id current = PPKProperty(service, CFSTR("kUSBCurrentAvailable")) ?: PPKProperty(service, CFSTR("USB Bus Power Available")) ?: @"未公开";
             io_string_t buffer = {0};
             NSString *path = IORegistryEntryGetPath(service, kIOServicePlane, buffer) == KERN_SUCCESS ? [NSString stringWithUTF8String:buffer] : @"未公开";
-            // VID/PID is not unique: two identical devices previously produced the
-            // same key and could crash Swift's Dictionary(uniqueKeysWithValues:).
-            NSString *identity = serial.length ? [NSString stringWithFormat:@"%@:%@:%@", vendor, product, serial]
-                                                : [NSString stringWithFormat:@"%@:%@:%@", vendor, product,
-                                                   location ?: path];
+            NSString *identity = PPKInstanceIdentity(vendor, product, serial, path);
+            NSString *persistentIdentity = PPKDeviceFingerprint(vendor, product, serial, name);
             NSString *detail = [NSString stringWithFormat:@"%@ (%04X:%04X)", name, vendor.unsignedIntValue, product.unsignedIntValue];
-            [result addObject:@{@"name":name, @"identity":identity, @"detail":detail, @"vendor":vendor, @"product":product,
+            [result addObject:@{@"name":name, @"identity":identity, @"instanceIdentity":identity,
+                                @"persistentIdentity":persistentIdentity, @"fingerprint":persistentIdentity,
+                                @"detail":detail, @"vendor":vendor, @"product":product,
                                 @"serial":serial, @"location":location ? [NSString stringWithFormat:@"0x%08X", location.unsignedIntValue] : @"未公开",
                                 @"physicalPort":physicalPort,
                                 @"speed":speed ?: @0, @"speedText":PPKSpeedText(speed), @"current":current, @"path":path}];
@@ -101,17 +121,87 @@ static NSDictionary *PPKDecodePassiveCableVDO(uint32_t vdo) {
         @"USB 3.2 / USB4 Gen 2（20 Gbps）", @"USB4 Gen 3（40 Gbps）", @"USB4 Gen 4（80 Gbps）"];
     NSString *speed = speedCode < speeds.count ? speeds[speedCode] : @"保留/异常速度值";
     BOOL epr = ((vdo >> 17) & 1) != 0;
-    NSString *power = epr && currentCode == 2 ? @"最高 240 W（EPR 50 V / 5 A）" :
+    NSString *power = epr && currentCode == 2 ? @"最高支持 USB PD EPR 240 W（48 V / 5 A；线缆 VBUS 等级 50 V）" :
                       (currentCode == 2 ? @"最高 100 W（SPR 20 V / 5 A）" : @"最高 60 W（20 V / 3 A）");
     return @{@"current":current, @"speed":speed, @"power":power, @"epr":@(epr),
              @"hw":@((vdo >> 28) & 0xF), @"fw":@((vdo >> 24) & 0xF),
              @"vdoVersion":@((vdo >> 21) & 0x7), @"reserved":@(((vdo >> 20) & 1) || currentCode == 0 || currentCode == 3 || speedCode > 4)};
 }
 
-NSArray<NSDictionary *> *PPKPortSnapshots(void) {
+static id PPKFindValueForKey(id object, NSString *wantedKey, NSUInteger depth) {
+    if (depth > 8) return nil;
+    if ([object isKindOfClass:NSDictionary.class]) {
+        id direct = object[wantedKey];
+        if (direct) return direct;
+        for (id value in [object allValues]) {
+            id found = PPKFindValueForKey(value, wantedKey, depth + 1);
+            if (found) return found;
+        }
+    } else if ([object isKindOfClass:NSArray.class]) {
+        for (id value in object) {
+            id found = PPKFindValueForKey(value, wantedKey, depth + 1);
+            if (found) return found;
+        }
+    }
+    return nil;
+}
+
+static double PPKPowerOptionWatts(id object) {
+    if (![object isKindOfClass:NSDictionary.class]) return 0;
+    double watts = [PPKFindValueForKey(object, @"Watts", 0) doubleValue];
+    if (watts > 1000) watts /= 1000.0;
+    if (watts > 0) return watts;
+    double mv = [PPKFindValueForKey(object, @"Voltage", 0) doubleValue];
+    double ma = [PPKFindValueForKey(object, @"Current", 0) doubleValue];
+    if (mv <= 0) mv = [PPKFindValueForKey(object, @"AdapterVoltage", 0) doubleValue];
+    if (mv > 1000) mv /= 1000.0;
+    if (ma > 100) ma /= 1000.0;
+    return mv * ma;
+}
+
+static id PPKWinningPowerOption(NSDictionary *powerSourceNode) {
+    id winning = PPKFindValueForKey(powerSourceNode, @"WinningPowerSourceOption", 0);
+    if ([winning isKindOfClass:NSDictionary.class]) return winning;
+    NSArray *options = PPKFindValueForKey(powerSourceNode, @"PowerSourceOptions", 0);
+    if (![options isKindOfClass:NSArray.class]) options = PPKFindValueForKey(powerSourceNode, @"Power Source Options", 0);
+    if ([winning respondsToSelector:@selector(integerValue)] && [options isKindOfClass:NSArray.class]) {
+        NSInteger index = [winning integerValue];
+        if (index >= 0 && index < (NSInteger)options.count) return options[index];
+        if (index > 0 && index <= (NSInteger)options.count) return options[index - 1];
+    }
+    return winning;
+}
+
+static void PPKMergePort(NSMutableDictionary *target, NSDictionary *source) {
+    if (!target) return;
+    BOOL sourceConnected = [source[@"connected"] boolValue];
+    target[@"connected"] = @([target[@"connected"] boolValue] || sourceConnected);
+    for (NSString *flag in @[@"hasUSBData", @"hasThunderbolt", @"hasDisplayPort", @"isPowerSink", @"isPowerSource", @"powerSourcePresent"]) {
+        target[flag] = @([target[flag] boolValue] || [source[flag] boolValue]);
+    }
+    NSMutableOrderedSet *protocols = [NSMutableOrderedSet orderedSet];
+    for (NSString *text in @[target[@"protocols"] ?: @"", source[@"protocols"] ?: @""]) {
+        for (NSString *part in [text componentsSeparatedByString:@" + "]) if (part.length) [protocols addObject:part];
+    }
+    target[@"protocols"] = [[protocols array] componentsJoinedByString:@" + "];
+    if ([source[@"powerEvidenceW"] doubleValue] > [target[@"powerEvidenceW"] doubleValue]) target[@"powerEvidenceW"] = source[@"powerEvidenceW"];
+    // Prefer live, richer evidence; never let an inactive duplicate controller
+    // erase marker/device information from an active node.
+    NSArray *richFields = @[@"orientation", @"cableSummary", @"cableDetails", @"deviceName", @"deviceIdentity",
+                            @"devicePersistentIdentity", @"deviceFingerprint", @"deviceVendor", @"deviceProduct",
+                            @"deviceSerial", @"speedText", @"overcurrent"];
+    for (NSString *key in richFields) {
+        id value = source[key];
+        BOOL meaningful = value && !([value isKindOfClass:NSString.class] && [value length] == 0);
+        if (meaningful && (sourceConnected || !target[key])) target[key] = value;
+    }
+}
+
+NSArray<NSDictionary *> *PPKPortSnapshotsWithDevices(NSArray<NSDictionary *> *devices) {
     NSMutableDictionary<NSString *, NSMutableDictionary *> *ports = [NSMutableDictionary dictionary];
+    __block BOOL hasMagSafe = NO;
     NSMutableDictionary *magSafe = [@{@"kind":@"magsafe", @"portNumber":@0, @"title":@"MagSafe",
-                                      @"connected":@NO, @"dataActive":@NO, @"role":@"disconnected", @"orientation":@"—",
+                                      @"connected":@NO, @"role":@"disconnected", @"orientation":@"—",
                                       @"protocols":@"电源", @"overcurrent":@0, @"actualVoltageV":@0,
                                       @"actualCurrentA":@0, @"actualPowerW":@0, @"configuredVoltageV":@0,
                                       @"configuredCurrentA":@0, @"adapterRatedW":@0} mutableCopy];
@@ -131,6 +221,7 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
             NSDictionary *p = raw ? CFBridgingRelease(raw) : @{};
             NSNumber *number = p[@"PortNumber"];
             if ([p[@"PortType"] integerValue] == 17) {
+                hasMagSafe = YES;
                 BOOL connected = [p[@"ConnectionActive"] boolValue] || [p[@"IOAccessoryDetect"] boolValue];
                 magSafe[@"connected"] = @(connected);
                 magSafe[@"role"] = connected ? @"connected" : @"disconnected";
@@ -147,8 +238,17 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
                 NSString *stableKey = [NSString stringWithFormat:@"2/%@", number];
                 NSArray *active = p[@"TransportsActive"] ?: @[];
                 NSNumber *orientation = p[@"PlugOrientation"] ?: @0;
-                BOOL data = [active containsObject:@"USB2"] || [active containsObject:@"USB3"] || [active containsObject:@"CIO"];
+                BOOL hasUSBData = [active containsObject:@"USB2"] || [active containsObject:@"USB3"];
+                BOOL hasThunderbolt = [active containsObject:@"CIO"] || [active containsObject:@"Thunderbolt"];
+                BOOL hasDisplayPort = [active containsObject:@"DP"] || [active containsObject:@"DisplayPort"];
                 NSDictionary *powerSourceNode = PPKFindDescendant(service, @"IOPortFeaturePowerSource", 0);
+                id winningOption = PPKWinningPowerOption(powerSourceNode);
+                // Only a selected option is strong enough to attribute global
+                // system telemetry. Advertised PDO capability alone does not
+                // prove that this port won when several supplies are attached.
+                double powerEvidenceW = PPKPowerOptionWatts(winningOption);
+                BOOL isPowerSink = powerSourceNode != nil || winningOption != nil || [PPKFindValueForKey(powerSourceNode, @"IsSink", 0) boolValue] ||
+                                   [PPKFindValueForKey(powerSourceNode, @"PowerSink", 0) boolValue];
                 // The HPM port's own transport subtree is the authoritative
                 // physical association. locationID bit slicing is controller-
                 // dependent and moved devices between C1/C2 after re-enumeration.
@@ -158,11 +258,9 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
                 NSString *usbName = [usbMeta[@"Product"] isKindOfClass:NSString.class] ? usbMeta[@"Product"] : @"";
                 NSString *usbSerial = [usbMeta[@"Serial Number"] isKindOfClass:NSString.class] ? usbMeta[@"Serial Number"] : @"";
                 NSNumber *usbVendor = usbMeta[@"Vendor ID"], *usbProduct = usbMeta[@"Product ID"];
-                NSString *usbIdentity = @"";
-                if (usbVendor && usbProduct && usbSerial.length) usbIdentity = [NSString stringWithFormat:@"%@:%@:%@", usbVendor, usbProduct, usbSerial];
-                // Without a serial, remember the model rather than the port so
-                // the same device can trigger guard after moving to C1/C2.
-                else if (usbVendor && usbProduct && usbName.length) usbIdentity = [NSString stringWithFormat:@"%@:%@:name:%@", usbVendor, usbProduct, usbName.lowercaseString];
+                NSString *usbPersistentIdentity = PPKDeviceFingerprint(usbVendor, usbProduct, usbSerial, usbName);
+                NSString *usbIdentity = usbVendor && usbProduct ? PPKInstanceIdentity(usbVendor, usbProduct, usbSerial,
+                    [NSString stringWithFormat:@"%@/%@", registryPath, stableKey]) : @"";
                 NSDictionary *marker = PPKFindDescendant(service, @"IOPortTransportComponentCCUSBPDSOPp", 0);
                 NSDictionary *meta = [marker[@"Metadata"] isKindOfClass:NSDictionary.class] ? marker[@"Metadata"] : marker;
                 NSString *cableSummary = marker ? [NSString stringWithFormat:@"%@ · VID 0x%04X · PID 0x%04X",
@@ -177,15 +275,19 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
                 if (vdos.count >= 2) [cableDetails appendFormat:@"USB‑IF 认证状态 XID：0x%08X（仅表示线缆声明值）\n", PPKVDO(vdos[1])];
                 if (decoded) [cableDetails appendFormat:@"额定电流：%@\n额定功率：%@\n数据能力：%@\nEPR：%@\nCable VDO 版本：%@ · HW %@ · FW %@\n一致性检查：%@\n",
                     decoded[@"current"], decoded[@"power"], decoded[@"speed"], [decoded[@"epr"] boolValue] ? @"支持" : @"不支持",
-                    decoded[@"vdoVersion"], decoded[@"hw"], decoded[@"fw"], [decoded[@"reserved"] boolValue] ? @"发现保留位/字段异常，仅作参考" : @"未发现基本字段异常"];
+                    decoded[@"vdoVersion"], decoded[@"hw"], decoded[@"fw"], [decoded[@"reserved"] boolValue] ? @"发现已检查字段异常，仅作参考" : @"已检查字段未见异常（未完整验证全部保留位与连接器字段）"];
                 if (vdos.count) { [cableDetails appendString:@"Discover Identity VDO：\n"]; for (NSUInteger i=0;i<vdos.count;i++) [cableDetails appendFormat:@"  VDO %lu：%@\n", (unsigned long)i+1, PPKHexData(vdos[i])]; }
                 else [cableDetails appendString:@"Discover Identity：系统未返回（线缆可能无 E‑Marker）\n"];
                 [cableDetails appendFormat:@"\n活动协议：%@\n插头方向：%@\n过流计数：%@\n连接计数：%@\n",
                     [active componentsJoinedByString:@" + "], orientation.integerValue == 1 ? @"CC1" : (orientation.integerValue == 2 ? @"CC2" : @"未知"), p[@"Overcurrent Count"] ?: @0, p[@"ConnectionCount"] ?: @0];
-                ports[stableKey] = [@{@"kind":@"usb-c", @"portNumber":number, @"stableKey":stableKey,
+                BOOL connected = [active containsObject:@"CC"];
+                NSMutableDictionary *newPort = [@{@"kind":@"usb-c", @"portNumber":number, @"stableKey":stableKey,
                                    @"title":@"USB‑C",
-                                   @"connected":@([active containsObject:@"CC"]),
-                                   @"dataActive":@(data), @"powerSourcePresent":@(powerSourceNode != nil), @"role":data ? @"external" : @"unknown",
+                                   @"connected":@(connected), @"hasUSBData":@(hasUSBData),
+                                   @"hasThunderbolt":@(hasThunderbolt), @"hasDisplayPort":@(hasDisplayPort),
+                                   @"isPowerSink":@(isPowerSink), @"isPowerSource":@NO,
+                                   @"powerSourcePresent":@(powerSourceNode != nil), @"powerEvidenceW":@(powerEvidenceW),
+                                   @"role":(hasUSBData || hasThunderbolt || hasDisplayPort) ? @"external" : @"unknown",
                                    @"orientation":orientation.integerValue == 1 ? @"正向（CC1）" : (orientation.integerValue == 2 ? @"反向（CC2）" : @"未知"),
                                    @"protocols":[active componentsJoinedByString:@" + "],
                                    @"overcurrent":p[@"Overcurrent Count"] ?: @0,
@@ -193,8 +295,17 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
                                    @"configuredVoltageV":@0, @"configuredCurrentA":@0,
                                    @"cableSummary": cableSummary, @"cableDetails":cableDetails,
                                    @"deviceName":usbName, @"deviceIdentity":usbIdentity,
+                                   @"devicePersistentIdentity":usbPersistentIdentity, @"deviceFingerprint":usbPersistentIdentity,
                                    @"deviceVendor":usbVendor ?: @0, @"deviceProduct":usbProduct ?: @0, @"deviceSerial":usbSerial,
                                    @"speedText":usbTransport[@"DataRateDescription"] ?: @""} mutableCopy];
+                if (!connected) {
+                    newPort[@"cableSummary"] = @"端口未连接";
+                    newPort[@"cableDetails"] = @"端口未连接，暂无线缆数据。";
+                    for (NSString *field in @[@"deviceName", @"deviceIdentity", @"devicePersistentIdentity", @"deviceFingerprint", @"deviceSerial", @"speedText"]) newPort[field] = @"";
+                    newPort[@"deviceVendor"] = @0; newPort[@"deviceProduct"] = @0;
+                }
+                if (ports[stableKey]) PPKMergePort(ports[stableKey], newPort);
+                else ports[stableKey] = newPort;
             }
             IOObjectRelease(service);
         }
@@ -205,9 +316,16 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
     NSArray<NSString *> *stableKeys = [[ports allKeys] sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
     NSMutableDictionary<NSNumber *, NSMutableDictionary *> *portsByNumber = [NSMutableDictionary dictionary];
     [stableKeys enumerateObjectsUsingBlock:^(NSString *key, NSUInteger index, BOOL *stop) {
+        (void)stop;
         NSMutableDictionary *port = ports[key];
         port[@"displayIndex"] = @(index + 1);
         port[@"title"] = [NSString stringWithFormat:@"C%lu · 物理端口 %@", (unsigned long)index + 1, port[@"portNumber"]];
+        if (![port[@"connected"] boolValue]) {
+            port[@"cableSummary"] = @"端口未连接";
+            port[@"cableDetails"] = @"端口未连接，暂无线缆数据。";
+            for (NSString *field in @[@"deviceName", @"deviceIdentity", @"devicePersistentIdentity", @"deviceFingerprint", @"deviceSerial", @"speedText"]) port[field] = @"";
+            port[@"deviceVendor"] = @0; port[@"deviceProduct"] = @0;
+        }
         if (!portsByNumber[port[@"portNumber"]]) portsByNumber[port[@"portNumber"]] = port;
     }];
 
@@ -223,6 +341,7 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
         double ma = [out[@"Current"] doubleValue];
         if (mw <= 0 && ma <= 0) continue;
         [outputPorts addObject:number];
+        port[@"isPowerSource"] = @YES; port[@"isPowerSink"] = @NO;
         port[@"role"] = @"external";
         port[@"actualVoltageV"] = @(mv / 1000.0);
         port[@"actualCurrentA"] = @(ma / 1000.0);
@@ -239,13 +358,24 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
         for (NSString *key in ports) {
             NSMutableDictionary *port = ports[key];
             if ([port[@"connected"] boolValue] && [port[@"powerSourcePresent"] boolValue] &&
-                ![outputPorts containsObject:port[@"portNumber"]] && ![port[@"dataActive"] boolValue]) [inputCandidates addObject:port];
+                ![outputPorts containsObject:port[@"portNumber"]]) [inputCandidates addObject:port];
         }
-        // A physically connected MagSafe always wins. Do not let a transient CC
-        // state on USB-C steal system input telemetry during hot-plug.
-        NSMutableDictionary *input = [magSafe[@"connected"] boolValue] ? magSafe : inputCandidates.firstObject;
+        if (hasMagSafe && [magSafe[@"connected"] boolValue]) [inputCandidates addObject:magSafe];
+        // System telemetry has no port identifier. Attribute it only when there
+        // is one candidate or per-port power-source evidence identifies a unique
+        // winner. An ambiguous result is safer than putting USB-C watts on MagSafe.
+        NSMutableDictionary *input = inputCandidates.count == 1 ? inputCandidates.firstObject : nil;
+        if (!input && inputCandidates.count > 1) {
+            double best = 0; NSMutableDictionary *bestPort = nil; BOOL tied = NO;
+            for (NSMutableDictionary *candidate in inputCandidates) {
+                double evidence = [candidate[@"powerEvidenceW"] doubleValue];
+                if (evidence > best + 0.5) { best = evidence; bestPort = candidate; tied = NO; }
+                else if (evidence > 0 && fabs(evidence - best) <= 0.5) tied = YES;
+            }
+            if (best > 0 && !tied) input = bestPort;
+        }
         if (input) {
-            input[@"connected"] = @YES; input[@"role"] = @"power-input";
+            input[@"connected"] = @YES; input[@"role"] = @"power-input"; input[@"isPowerSink"] = @YES;
             input[@"adapterRatedW"] = adapter[@"Watts"] ?: @0;
             input[@"configuredVoltageV"] = @([adapter[@"AdapterVoltage"] doubleValue] / 1000.0);
             input[@"configuredCurrentA"] = @([adapter[@"Current"] doubleValue] / 1000.0);
@@ -264,8 +394,19 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
         }
     }
 
-    NSArray *devices = PPKScanUSBDevices();
+    NSMutableDictionary<NSString *, NSNumber *> *assignedFingerprints = [NSMutableDictionary dictionary];
+    for (NSString *key in stableKeys) {
+        NSString *fingerprint = ports[key][@"deviceFingerprint"];
+        if (fingerprint.length) assignedFingerprints[fingerprint] = @([assignedFingerprints[fingerprint] integerValue] + 1);
+    }
+    NSMutableDictionary<NSString *, NSNumber *> *consumedFingerprints = [NSMutableDictionary dictionary];
     for (NSDictionary *device in devices) {
+        NSString *fingerprint = device[@"fingerprint"] ?: @"";
+        NSInteger consumed = [consumedFingerprints[fingerprint] integerValue];
+        if (fingerprint.length && consumed < [assignedFingerprints[fingerprint] integerValue]) {
+            consumedFingerprints[fingerprint] = @(consumed + 1);
+            continue;
+        }
         NSNumber *number = device[@"physicalPort"];
         NSMutableDictionary *port = portsByNumber[number];
         if (!port || number.integerValue == 0) continue;
@@ -275,16 +416,24 @@ NSArray<NSDictionary *> *PPKPortSnapshots(void) {
         port[@"deviceName"] = device[@"name"] ?: @"USB 设备";
         port[@"speedText"] = device[@"speedText"] ?: @"未公开";
         port[@"deviceIdentity"] = device[@"identity"] ?: @"";
+        port[@"devicePersistentIdentity"] = device[@"persistentIdentity"] ?: @"";
+        port[@"deviceFingerprint"] = fingerprint;
         port[@"deviceVendor"] = device[@"vendor"] ?: @0;
         port[@"deviceProduct"] = device[@"product"] ?: @0;
         port[@"deviceSerial"] = device[@"serial"] ?: @"";
-        port[@"role"] = @"external"; port[@"connected"] = @YES;
+        port[@"hasUSBData"] = @YES; port[@"role"] = @"external"; port[@"connected"] = @YES;
+        port[@"cableSummary"] = @"已连接，线缆信息暂不可用";
+        port[@"cableDetails"] = @"已检测到 USB 设备，但该端口仅由 locationID 兜底关联，系统未返回可靠的 E‑Marker 信息。";
     }
 
     NSMutableArray *result = [NSMutableArray array];
     for (NSString *key in stableKeys) [result addObject:ports[key]];
-    [result addObject:magSafe];
+    if (hasMagSafe) [result addObject:magSafe];
     return result;
+}
+
+NSArray<NSDictionary *> *PPKPortSnapshots(void) {
+    return PPKPortSnapshotsWithDevices(PPKScanUSBDevices());
 }
 
 NSDictionary *PPKPowerState(void) {
@@ -321,4 +470,38 @@ NSDictionary *PPKPowerState(void) {
     _assertionID = 0; _active = NO; return YES;
 }
 - (void)dealloc { [self setActive:NO error:nil]; }
+@end
+
+@implementation PPKUSBObserver {
+    IONotificationPortRef _port;
+    io_iterator_t _added;
+    io_iterator_t _removed;
+    dispatch_block_t _handler;
+}
+static void PPKUSBChanged(void *context, io_iterator_t iterator) {
+    io_service_t service;
+    while ((service = IOIteratorNext(iterator))) IOObjectRelease(service);
+    PPKUSBObserver *observer = (__bridge PPKUSBObserver *)context;
+    [observer performSelector:@selector(handleChange)];
+}
+- (void)handleChange { if (_handler) _handler(); }
+- (instancetype)initWithHandler:(dispatch_block_t)handler {
+    if (!(self = [super init])) return nil;
+    _handler = [handler copy];
+    _port = IONotificationPortCreate(kIOMainPortDefault);
+    if (!_port) return self;
+    IONotificationPortSetDispatchQueue(_port, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    IOServiceAddMatchingNotification(_port, kIOFirstMatchNotification, IOServiceMatching("IOUSBHostDevice"),
+                                     PPKUSBChanged, (__bridge void *)self, &_added);
+    PPKUSBChanged((__bridge void *)self, _added);
+    IOServiceAddMatchingNotification(_port, kIOTerminatedNotification, IOServiceMatching("IOUSBHostDevice"),
+                                     PPKUSBChanged, (__bridge void *)self, &_removed);
+    PPKUSBChanged((__bridge void *)self, _removed);
+    return self;
+}
+- (void)dealloc {
+    if (_added) IOObjectRelease(_added);
+    if (_removed) IOObjectRelease(_removed);
+    if (_port) IONotificationPortDestroy(_port);
+}
 @end
