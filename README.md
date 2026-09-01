@@ -8,6 +8,10 @@ Yurain 是一款轻量的 macOS 菜单栏工具，用来查看 USB‑C 与 MagSa
 
 > 当前版本：1.0.6 · 支持 macOS 13 及以上 · Apple Silicon
 
+<p align="center">
+  <img src="pic/yurain-overview.png" width="460" alt="Yurain 运行控制与端口状态">
+</p>
+
 ## 功能
 
 - 固定显示物理 USB‑C 端口，不因设备插拔顺序交换位置。
