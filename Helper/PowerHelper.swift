@@ -45,13 +45,24 @@ private final class SleepPolicyManager {
                 let wasDisabled = try self.readDisabled()
                 if disabled {
                     if !wasDisabled {
-                        try self.runPMSet(["-a", "disablesleep", "1"])
-                        guard try self.readDisabled() else { throw PowerHelperError.commandFailed("系统未应用 SleepDisabled") }
-                        self.ownsSleepDisabled = true
+                        // Create the recovery marker before changing the system
+                        // setting. A crash in the narrow enable window will then
+                        // still be repaired the next time the helper starts.
                         guard FileManager.default.createFile(atPath: self.ownershipURL.path, contents: Data()) else {
-                            try? self.runPMSet(["-a", "disablesleep", "0"])
-                            self.ownsSleepDisabled = false
                             throw PowerHelperError.commandFailed("无法记录安全恢复状态")
+                        }
+                        self.ownsSleepDisabled = true
+                        do {
+                            try self.runPMSet(["-a", "disablesleep", "1"])
+                            guard try self.readDisabled() else {
+                                throw PowerHelperError.commandFailed("系统未应用 SleepDisabled")
+                            }
+                        } catch {
+                            // If restoration also fails, keep ownership and the
+                            // marker so the watchdog can retry instead of
+                            // forgetting that SleepDisabled may still be on.
+                            _ = self.restoreSleepIfOwned()
+                            throw error
                         }
                     }
                     self.lastHeartbeat = Date()
@@ -85,17 +96,30 @@ private final class SleepPolicyManager {
     func clientDisconnected() {
         queue.async {
             guard self.ownsSleepDisabled else { return }
-            try? self.runPMSet(["-a", "disablesleep", "0"])
-            self.ownsSleepDisabled = false
-            try? FileManager.default.removeItem(at: self.ownershipURL)
+            _ = self.restoreSleepIfOwned()
         }
     }
 
     private func checkWatchdog() {
         guard ownsSleepDisabled, Date().timeIntervalSince(lastHeartbeat) > 90 else { return }
-        try? runPMSet(["-a", "disablesleep", "0"])
-        ownsSleepDisabled = false
-        try? FileManager.default.removeItem(at: ownershipURL)
+        _ = restoreSleepIfOwned()
+    }
+
+    @discardableResult
+    private func restoreSleepIfOwned() -> Bool {
+        guard ownsSleepDisabled else { return false }
+        do {
+            try runPMSet(["-a", "disablesleep", "0"])
+            ownsSleepDisabled = false
+            try? FileManager.default.removeItem(at: ownershipURL)
+            return true
+        } catch {
+            // Keep both the ownership state and marker. The watchdog will try
+            // again, and a future helper launch can perform the same recovery.
+            lastHeartbeat = .distantPast
+            NSLog("恢复 SleepDisabled 失败：%@", error.localizedDescription)
+            return false
+        }
     }
 
     private func readDisabled() throws -> Bool {
@@ -135,11 +159,17 @@ private final class PowerHelperService: NSObject, YurainPowerHelperProtocol {
 
 private final class PowerHelperDelegate: NSObject, NSXPCListenerDelegate {
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+#if YURAIN_ADHOC_BUILD
+        // An ad-hoc binary has no trustworthy caller identity. Never expose
+        // this root service from a development build.
+        return false
+#else
         connection.exportedInterface = NSXPCInterface(with: YurainPowerHelperProtocol.self)
         connection.exportedObject = PowerHelperService()
         connection.invalidationHandler = { SleepPolicyManager.shared.clientDisconnected() }
         connection.resume()
         return true
+#endif
     }
 }
 
@@ -158,7 +188,7 @@ private func ownTeamIdentifier() -> String? {
 struct YurainPowerHelperMain {
     static func main() {
         let listener = NSXPCListener(machServiceName: YurainPowerHelperConstants.machServiceName)
-#if !YURAIN_ADHOC_BUILD
+#if !YURAIN_ADHOC_BUILD && !YURAIN_INSECURE_ADHOC_BUILD
         guard let team = ownTeamIdentifier() else { fatalError("Missing Team ID in helper signature") }
         listener.setConnectionCodeSigningRequirement(
             "identifier \"\(YurainPowerHelperConstants.appBundleIdentifier)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"")

@@ -116,6 +116,75 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         get { Set(defaults.stringArray(forKey: "lidGuardedDeviceIdentities") ?? []) }
         set { defaults.set(Array(newValue).sorted(), forKey: "lidGuardedDeviceIdentities") }
     }
+
+    private func normalizedIdentityPart(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func legacyNumber(_ value: Substring) -> UInt32? {
+        let text = String(value)
+        return UInt32(text) ?? UInt32(text, radix: 16)
+    }
+
+    private func migratedIdentity(_ identity: String,
+                                  devices: [[AnyHashable: Any]]) -> String? {
+        let parts = identity.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              !normalizedIdentityPart(String(parts[2])).hasPrefix("serial:"),
+              !normalizedIdentityPart(String(parts[2])).hasPrefix("name:"),
+              let vendor = legacyNumber(parts[0]),
+              let product = legacyNumber(parts[1]) else { return nil }
+
+        let suffix = normalizedIdentityPart(String(parts[2]))
+        guard !suffix.isEmpty else { return nil }
+        let candidates = devices.filter { device in
+            guard let rawVendor = device["vendor"] as? NSNumber,
+                  let rawProduct = device["product"] as? NSNumber else { return false }
+            return rawVendor.uint32Value == vendor && rawProduct.uint32Value == product
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let exact = candidates.filter { device in
+            let values = [
+                device["serial"] as? String ?? "",
+                (device["location"] as? NSNumber)?.stringValue ?? "",
+                device["path"] as? String ?? "",
+                device["identity"] as? String ?? ""
+            ].map(normalizedIdentityPart)
+            return values.contains(suffix)
+        }
+        let selected: [AnyHashable: Any]?
+        if exact.count == 1 {
+            selected = exact[0]
+        } else if exact.isEmpty && candidates.count == 1 {
+            selected = candidates[0]
+        } else {
+            selected = nil
+        }
+        guard let selected,
+              let persistent = selected["persistentIdentity"] as? String,
+              !persistent.isEmpty else { return nil }
+        return persistent
+    }
+
+    private func migrateStoredIdentities(using devices: [[AnyHashable: Any]]) {
+        func migrate(_ identities: Set<String>) -> Set<String> {
+            var result = identities
+            for identity in identities {
+                if let replacement = migratedIdentity(identity, devices: devices), replacement != identity {
+                    result.remove(identity)
+                    result.insert(replacement)
+                }
+            }
+            return result
+        }
+
+        let migratedGuards = migrate(guardedIdentities)
+        if migratedGuards != guardedIdentities { guardedIdentities = migratedGuards }
+        let migratedLidGuards = migrate(lidGuardedIdentities)
+        if migratedLidGuards != lidGuardedIdentities { lidGuardedIdentities = migratedLidGuards }
+    }
+
     var globalGuardRequested: Bool { manualGlobalGuard || automaticGuardActive }
     var guardStatusText: String {
         if guardActive { return onAC ? "已接电 · 保活中" : "电池供电 · 保活中" }
@@ -349,6 +418,8 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 lidContinuationState = powerHelperAccess == .requiresApproval ? .awaitingApproval : .failed("辅助程序尚未授权")
             } else if lidContinuationState == .checking {
                 lidContinuationState = .off
+            } else if lidContinuationState == .on {
+                lidContinuationState = .failed("无法确认辅助程序状态")
             }
             return
         }
@@ -406,6 +477,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                               portRows rawPortRows: [[AnyHashable: Any]],
                               power: [AnyHashable: Any]) {
         refreshInFlight = false
+        migrateStoredIdentities(using: scannedDevices)
         let savedGuards = guardedIdentities
         let savedLidGuards = lidGuardedIdentities
         ports = rawPortRows.compactMap { row in
@@ -458,10 +530,10 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         recordChanges(scannedDevices)
         onAC = (power["ac"] as? NSNumber)?.boolValue ?? true
         batteryPercentage = (power["percentage"] as? NSNumber)?.intValue
-        let connectedInstances = Set(ports.filter { $0.connected && !$0.devicePersistentIdentity.isEmpty }
+        let connectedInstances = Set(ports.filter { $0.connected && $0.deviceLive && !$0.devicePersistentIdentity.isEmpty }
             .map { "\($0.id)|\($0.devicePersistentIdentity)" })
-        let liveGuarded = ports.filter { $0.connected && savedGuards.contains($0.devicePersistentIdentity) }
-        let liveLidGuarded = ports.filter { $0.connected && savedLidGuards.contains($0.devicePersistentIdentity) }
+        let liveGuarded = ports.filter { $0.connected && $0.deviceLive && savedGuards.contains($0.devicePersistentIdentity) }
+        let liveLidGuarded = ports.filter { $0.connected && $0.deviceLive && savedLidGuards.contains($0.devicePersistentIdentity) }
         if let previous = lastConnectedDeviceInstances {
             let inserted = connectedInstances.subtracting(previous)
             if liveGuarded.contains(where: { inserted.contains("\($0.id)|\($0.devicePersistentIdentity)") }) {
@@ -1037,6 +1109,7 @@ struct SettingsView: View {
                     }
                     Button("刷新") { model.refreshLidContinuationState() }
                 }
+                Text(model.lidContinuationState.detail).font(.caption).foregroundStyle(.secondary)
                 Text("合盖后屏幕会关闭，但 Mac 和后台任务继续运行。此功能会停用所有系统睡眠；不要在开启时将 Mac 放入包内，以免持续发热。").font(.caption).foregroundStyle(.orange)
                 Text("设备旁的“插入时合盖不休眠”只保存自动规则，不代表当前系统状态。").font(.caption).foregroundStyle(.secondary)
                 }.padding(6)

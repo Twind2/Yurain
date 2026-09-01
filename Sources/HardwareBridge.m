@@ -68,7 +68,7 @@ NSArray<NSDictionary *> *PPKScanUSBDevices(void) {
                                 @"persistentIdentity":persistentIdentity, @"fingerprint":persistentIdentity,
                                 @"containerID":PPKNormalized(containerID),
                                 @"detail":detail, @"vendor":vendor, @"product":product,
-                                @"serial":serial,
+                                @"serial":serial, @"location":location ?: @0, @"path":path,
                                 @"physicalPort":physicalPort,
                                 @"speedText":PPKSpeedText(speed)}];
         }
@@ -151,12 +151,23 @@ static id PPKFindValueForKey(id object, NSString *wantedKey, NSUInteger depth) {
 
 static double PPKPowerOptionWatts(id object) {
     if (![object isKindOfClass:NSDictionary.class]) return 0;
+    // Current IOPortFeaturePowerSource dictionaries use the explicit unit
+    // suffixes below (for example, "Max Power (mW)"). Keep the older keys as
+    // fallbacks because they were used by earlier macOS releases.
+    double milliWatts = [PPKFindValueForKey(object, @"Max Power (mW)", 0) doubleValue];
+    if (milliWatts > 0) return milliWatts / 1000.0;
+
     double watts = [PPKFindValueForKey(object, @"Watts", 0) doubleValue];
     if (watts > 1000) watts /= 1000.0;
     if (watts > 0) return watts;
-    double mv = [PPKFindValueForKey(object, @"Voltage", 0) doubleValue];
-    double ma = [PPKFindValueForKey(object, @"Current", 0) doubleValue];
+
+    double mv = [PPKFindValueForKey(object, @"Voltage (mV)", 0) doubleValue];
+    if (mv <= 0) mv = [PPKFindValueForKey(object, @"Voltage", 0) doubleValue];
     if (mv <= 0) mv = [PPKFindValueForKey(object, @"AdapterVoltage", 0) doubleValue];
+
+    double ma = [PPKFindValueForKey(object, @"Max Current (mA)", 0) doubleValue];
+    if (ma <= 0) ma = [PPKFindValueForKey(object, @"Current (mA)", 0) doubleValue];
+    if (ma <= 0) ma = [PPKFindValueForKey(object, @"Current", 0) doubleValue];
     if (mv > 1000) mv /= 1000.0;
     if (ma > 100) ma /= 1000.0;
     return mv * ma;

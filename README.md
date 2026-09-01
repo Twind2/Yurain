@@ -6,7 +6,7 @@
 
 Yurain 是一款轻量的 macOS 菜单栏工具，用来查看 USB‑C 与 MagSafe 端口状态、读取系统公开的线缆能力，并按设备偏好阻止 Mac 因空闲而自动睡眠。
 
-> 当前版本：1.0.5 · 支持 macOS 13 及以上 · Apple Silicon
+> 当前版本：1.0.6 · 支持 macOS 13 及以上 · Apple Silicon
 
 ## 功能
 
@@ -41,7 +41,7 @@ Yurain 是一款轻量的 macOS 菜单栏工具，用来查看 USB‑C 与 MagSa
 2. 解压并将 `Yurain.app` 移入“应用程序”。
 3. 首次运行时按 macOS 提示授权通知；也可以在 Yurain 设置中发送测试通知。
 
-当前发布包使用临时签名，尚未经过 Apple 公证。在其他 Mac 上首次打开时，可能需要在“系统设置 → 隐私与安全性”中允许打开。
+发布包应使用有效的开发者签名；未签名或临时签名的构建仅适合本机开发，不要授权其中的电源辅助程序。
 
 ## 使用
 
@@ -57,7 +57,24 @@ Yurain 是一款轻量的 macOS 菜单栏工具，用来查看 USB‑C 与 MagSa
 ```sh
 git clone https://github.com/Twind2/Yurain.git
 cd Yurain
-./build.sh
+```
+
+正式构建需要设置签名身份：
+
+```sh
+YURAIN_CODESIGN_IDENTITY="Developer ID Application: ..." ./build.sh
+```
+
+本机临时测试可以明确启用 ad-hoc 构建（默认不会启用电源辅助程序）：
+
+```sh
+YURAIN_ALLOW_ADHOC_BUILD=1 ./build.sh
+```
+
+如果仅供本人使用、需要测试合盖继续运行，可额外显式启用未认证的 Helper；该包禁止分发：
+
+```sh
+YURAIN_ALLOW_ADHOC_BUILD=1 YURAIN_ALLOW_INSECURE_ADHOC_HELPER=1 ./build.sh
 ```
 
 构建结果位于 `dist/Yurain.app`

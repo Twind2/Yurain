@@ -23,6 +23,11 @@ final class PowerHelperClient {
     private var connection: NSXPCConnection?
 
     var access: PowerHelperAccess {
+#if YURAIN_ADHOC_BUILD && !YURAIN_INSECURE_ADHOC_BUILD
+        // Development binaries cannot authenticate an XPC peer and the helper
+        // rejects every connection in this build configuration.
+        return .unavailable
+#else
         switch service.status {
         case .enabled: return .enabled
         case .requiresApproval: return .requiresApproval
@@ -30,11 +35,23 @@ final class PowerHelperClient {
         case .notFound: return .unavailable
         @unknown default: return .unavailable
         }
+#endif
     }
 
-    func register() throws { try service.register() }
+    func register() throws {
+#if YURAIN_ADHOC_BUILD && !YURAIN_INSECURE_ADHOC_BUILD
+        throw NSError(domain: "Yurain.PowerHelper", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "临时签名构建不支持电源辅助程序"])
+#else
+        try service.register()
+#endif
+    }
 
-    func openApprovalSettings() { SMAppService.openSystemSettingsLoginItems() }
+    func openApprovalSettings() {
+#if !YURAIN_ADHOC_BUILD || YURAIN_INSECURE_ADHOC_BUILD
+        SMAppService.openSystemSettingsLoginItems()
+#endif
+    }
 
     func disconnect() {
         connection?.invalidate()
