@@ -86,6 +86,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     @Published var notificationStatus = "检查中…"
     @Published var guardPauseReason: String?
     @Published var lastActionError: String?
+    @Published var updateState: UpdateState = .idle
 
     private let defaults = UserDefaults.standard
     private let sleepGuard = PPKSleepGuard()
@@ -102,12 +103,15 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     private var lastDeviceNames: [String: String] = [:]
     private var lastConnectedDeviceInstances: Set<String>?
     private var settingsWindow: NSWindow?
+    private var powerHelperApprovalTimer: Timer?
     private var lidPolicyInFlight = false
     private var lastLidDesired: Bool?
     private var lastLidStateCheck = Date.distantPast
     private var lidSafetyPauseNotified = false
     private var lastLidClosed: Bool?
     private var lidDisplaySleepArmed = false
+    private var updateCheckTask: URLSessionDataTask?
+    private let updateCheckInterval: TimeInterval = 24 * 60 * 60
     private var guardedIdentities: Set<String> {
         get { Set(defaults.stringArray(forKey: "guardedDeviceIdentities") ?? []) }
         set { defaults.set(Array(newValue).sorted(), forKey: "guardedDeviceIdentities") }
@@ -227,6 +231,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             Task { @MainActor in self.updateNotificationStatus() }
         }
         refresh()
+        checkForUpdates()
         restartTimer()
         applyLidState(PPKLidClosed()?.boolValue)
         lidObserver = PPKLidObserver { [weak self] in
@@ -244,9 +249,22 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Approval is made by System Settings, not by Yurain. Re-read the
+        // service as soon as the user returns instead of requiring a restart.
+        refreshPowerHelperStatus()
+        if lidContinuationRequested || lidContinuationState == .awaitingApproval {
+            lastLidDesired = nil
+            applyLidContinuationPolicy(forceCheck: true)
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if let statusRightClickMonitor { NSEvent.removeMonitor(statusRightClickMonitor) }
+        powerHelperApprovalTimer?.invalidate()
+        powerHelperApprovalTimer = nil
         try? sleepGuard.setActive(false)
+        updateCheckTask?.cancel()
         powerHelper.disconnect()
     }
 
@@ -273,12 +291,56 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         // USB notifications handle insertion/removal. Poll slowly in the
         // background and only use live telemetry cadence while the panel is open.
         let nextTimer = Timer(timeInterval: menuVisible ? 0.5 : 3.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in
+                guard let self else { return }
+                self.refreshPowerHelperStatus()
+                self.refresh()
+            }
         }
         // MenuBarExtra enters event-tracking modes while its popover is open.
         // A default-mode timer pauses there, which made hot-plug look stale.
         RunLoop.main.add(nextTimer, forMode: .common)
         timer = nextTimer
+    }
+
+    private func refreshPowerHelperStatus() {
+        let previous = powerHelperAccess
+        let current = powerHelper.access
+        powerHelperAccess = current
+
+        if current == .enabled {
+            powerHelperApprovalTimer?.invalidate()
+            powerHelperApprovalTimer = nil
+            if previous != .enabled {
+                // Do not reuse a connection created while the daemon was still
+                // awaiting approval; launchd may have invalidated that endpoint.
+                powerHelper.disconnect()
+            }
+            if lidContinuationRequested && (previous != .enabled || lidContinuationState == .awaitingApproval) {
+                lastLidDesired = nil
+                if lastActionError?.hasPrefix("电源辅助程序授权失败") == true ||
+                    lastActionError?.hasPrefix("合盖继续运行失败") == true {
+                    lastActionError = nil
+                }
+                applyLidContinuationPolicy(forceCheck: true)
+            } else if !lidContinuationRequested && lidContinuationState == .awaitingApproval {
+                lidContinuationState = .off
+            }
+        } else if lidContinuationRequested && current == .requiresApproval {
+            if previous == .enabled { powerHelper.disconnect() }
+            lidContinuationState = .awaitingApproval
+        } else if !lidContinuationRequested && lidContinuationState == .awaitingApproval {
+            lidContinuationState = .off
+        }
+    }
+
+    private func watchForPowerHelperApproval() {
+        powerHelperApprovalTimer?.invalidate()
+        let nextTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshPowerHelperStatus() }
+        }
+        RunLoop.main.add(nextTimer, forMode: .common)
+        powerHelperApprovalTimer = nextTimer
     }
 
     private func applyLidState(_ closed: Bool?) {
@@ -355,6 +417,45 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
     }
 
+    var currentAppVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
+    }
+
+    func checkForUpdates(force: Bool = false) {
+        guard updateCheckTask == nil else { return }
+        if !force,
+           let lastCheck = defaults.object(forKey: "lastUpdateCheckAt") as? Date,
+           Date().timeIntervalSince(lastCheck) < updateCheckInterval {
+            return
+        }
+
+        updateState = .checking
+        let currentVersion = currentAppVersion
+        let task = GitHubUpdateChecker.shared.check { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.updateCheckTask = nil
+                switch result {
+                case .success(let release):
+                    self.defaults.set(Date(), forKey: "lastUpdateCheckAt")
+                    if UpdateVersion.isNewer(release.tagName, than: currentVersion) {
+                        self.updateState = .available(version: UpdateVersion.displayName(release.tagName), url: release.url)
+                    } else {
+                        self.updateState = .upToDate(currentVersion)
+                    }
+                case .failure(let error):
+                    self.updateState = .failed(error.localizedDescription)
+                }
+            }
+        }
+        updateCheckTask = task
+    }
+
+    func openUpdatePage() {
+        guard case .available(_, let url) = updateState else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -416,10 +517,8 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             lastLidDesired = nil
             if lidContinuationRequested {
                 lidContinuationState = powerHelperAccess == .requiresApproval ? .awaitingApproval : .failed("辅助程序尚未授权")
-            } else if lidContinuationState == .checking {
+            } else {
                 lidContinuationState = .off
-            } else if lidContinuationState == .on {
-                lidContinuationState = .failed("无法确认辅助程序状态")
             }
             return
         }
@@ -562,7 +661,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         controller.sizingOptions = []
         let window = NSWindow(contentViewController: controller)
         window.title = "Yurain 设置"; window.styleMask = [.titled, .closable]
-        let fixedSize = NSSize(width: 460, height: 520)
+        let fixedSize = NSSize(width: 460, height: 580)
         window.contentMinSize = fixedSize; window.contentMaxSize = fixedSize
         window.setContentSize(fixedSize); window.center(); window.isReleasedWhenClosed = false
         settingsWindow = window; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -633,6 +732,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             powerHelperAccess = powerHelper.access
             if powerHelperAccess != .enabled {
                 lidContinuationState = .awaitingApproval
+                watchForPowerHelperApproval()
                 powerHelper.openApprovalSettings()
                 lastActionError = "请在“系统设置 → 通用 → 登录项与扩展”中允许 Yurain 电源辅助程序，然后返回 Yurain。"
             } else {
@@ -649,6 +749,13 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 lastActionError = nil
                 lastLidDesired = nil
                 applyLidContinuationPolicy(forceCheck: true)
+                return true
+            }
+            if powerHelperAccess == .requiresApproval {
+                lidContinuationState = .awaitingApproval
+                watchForPowerHelperApproval()
+                powerHelper.openApprovalSettings()
+                lastActionError = "请在“系统设置 → 通用 → 登录项与扩展”中允许 Yurain 电源辅助程序，然后返回 Yurain。"
                 return true
             }
             lidContinuationState = .failed(error.localizedDescription)
@@ -1125,8 +1232,23 @@ struct SettingsView: View {
                 }
                 }.padding(6)
             }
+            GroupBox("软件更新") {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("当前版本：\(model.currentAppVersion)").font(.subheadline)
+                        Text(model.updateState.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if model.updateState.hasUpdate {
+                        Button("下载更新") { model.openUpdatePage() }
+                    }
+                    Button(model.updateState.isChecking ? "检查中…" : "检查更新") {
+                        model.checkForUpdates(force: true)
+                    }.disabled(model.updateState.isChecking)
+                }.padding(6)
+            }
             Spacer(minLength: 0)
-        }.padding(20).frame(width: 460, height: 520, alignment: .topLeading)
+        }.padding(20).frame(width: 460, height: 580, alignment: .topLeading)
     }
 }
 

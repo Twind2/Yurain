@@ -47,7 +47,7 @@ CLANG_MODULE_CACHE_PATH="$PWD/$build_dir/module-cache" swiftc \
   -swift-version 5 -parse-as-library -O -target arm64-apple-macosx13.0 \
   "${helper_flags[@]}" \
   -import-objc-header Sources/BridgingHeader.h \
-  Sources/PowerHelperProtocol.swift Sources/PowerHelperClient.swift Sources/YurainApp.swift "$build_dir/HardwareBridge.o" \
+  Sources/PowerHelperProtocol.swift Sources/PowerHelperClient.swift Sources/UpdateChecker.swift Sources/YurainApp.swift "$build_dir/HardwareBridge.o" \
   -framework AppKit -framework SwiftUI -framework Foundation -framework IOKit \
   -framework ServiceManagement -framework UserNotifications \
   -o "$app_dir/Contents/MacOS/Yurain"
