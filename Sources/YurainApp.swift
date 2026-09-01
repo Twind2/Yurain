@@ -105,6 +105,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     private var settingsWindow: NSWindow?
     private var powerHelperApprovalTimer: Timer?
     private var lidPolicyInFlight = false
+    private var lidPolicyGeneration = 0
     private var lastLidDesired: Bool?
     private var lastLidStateCheck = Date.distantPast
     private var lidSafetyPauseNotified = false
@@ -211,6 +212,23 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         set { defaults.set(newValue, forKey: "batteryFloor"); applyGuardPolicy(); refresh() }
     }
     var lidContinuationRequested: Bool { manualPreventLidSleep || automaticPreventLidSleep }
+
+    private func reconcilePowerHelperRegistration() {
+        guard powerHelper.access == .enabled else { return }
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        let key = "powerHelperRegistrationBuild"
+        guard defaults.string(forKey: key) != build else { return }
+        do {
+            // SMAppService keeps the registered BundleProgram path. Re-register
+            // once after an app/helper update so an approved daemon does not
+            // continue pointing at a removed executable.
+            try powerHelper.reregister()
+            defaults.set(build, forKey: key)
+        } catch {
+            NSLog("电源辅助程序重新注册失败：%@", error.localizedDescription)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One-time migration from the earlier single-target design.
         let legacyTarget = defaults.string(forKey: "targetIdentity") ?? ""
@@ -222,6 +240,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         // The real state is owned by pmset, never by UserDefaults. Do not
         // restore the earlier assertion-based switch after an app update.
         defaults.removeObject(forKey: "preventLidSleep")
+        reconcilePowerHelperRegistration()
         powerHelperAccess = powerHelper.access
         let notifications = UNUserNotificationCenter.current()
         notifications.delegate = self
@@ -314,6 +333,10 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             if previous != .enabled {
                 // Do not reuse a connection created while the daemon was still
                 // awaiting approval; launchd may have invalidated that endpoint.
+                if lidPolicyInFlight {
+                    lidPolicyInFlight = false
+                    lidPolicyGeneration &+= 1
+                }
                 powerHelper.disconnect()
             }
             if lidContinuationRequested && (previous != .enabled || lidContinuationState == .awaitingApproval) {
@@ -327,7 +350,13 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 lidContinuationState = .off
             }
         } else if lidContinuationRequested && current == .requiresApproval {
-            if previous == .enabled { powerHelper.disconnect() }
+            if previous == .enabled {
+                if lidPolicyInFlight {
+                    lidPolicyInFlight = false
+                    lidPolicyGeneration &+= 1
+                }
+                powerHelper.disconnect()
+            }
             lidContinuationState = .awaitingApproval
         } else if !lidContinuationRequested && lidContinuationState == .awaitingApproval {
             lidContinuationState = .off
@@ -514,6 +543,14 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
 
         guard powerHelperAccess == .enabled else {
+            if lidPolicyInFlight {
+                // An approval revocation or service removal can happen while
+                // an XPC request is pending. Invalidate that request so it
+                // cannot keep the next attempt locked in “正在开启”.
+                lidPolicyInFlight = false
+                lidPolicyGeneration &+= 1
+                powerHelper.disconnect()
+            }
             lastLidDesired = nil
             if lidContinuationRequested {
                 lidContinuationState = powerHelperAccess == .requiresApproval ? .awaitingApproval : .failed("辅助程序尚未授权")
@@ -529,9 +566,16 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             guard forceCheck || Date().timeIntervalSince(lastLidStateCheck) >= 3 else { return }
             lidPolicyInFlight = true
             lastLidStateCheck = Date()
+            let requestGeneration = lidPolicyGeneration
             powerHelper.getSleepDisabled { [weak self] active, owned, error in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    guard self.lidPolicyGeneration == requestGeneration else {
+                        self.lidPolicyInFlight = false
+                        self.lastLidDesired = nil
+                        self.applyLidContinuationPolicy(forceCheck: true)
+                        return
+                    }
                     self.lidPolicyInFlight = false
                     if let error { self.lidContinuationState = .failed(error); self.lastLidDesired = nil }
                     else if active { self.lidContinuationState = owned ? .on : .external }
@@ -549,9 +593,16 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
         lidPolicyInFlight = true
         if desired { lidContinuationState = .enabling }
+        let requestGeneration = lidPolicyGeneration
         powerHelper.setSleepDisabled(desired) { [weak self] active, owned, error in
             DispatchQueue.main.async {
                 guard let self else { return }
+                guard self.lidPolicyGeneration == requestGeneration else {
+                    self.lidPolicyInFlight = false
+                    self.lastLidDesired = nil
+                    self.applyLidContinuationPolicy(forceCheck: true)
+                    return
+                }
                 self.lidPolicyInFlight = false
                 self.lastLidStateCheck = Date()
                 if let error {
@@ -696,11 +747,13 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         if lidContinuationState.active || lidContinuationRequested {
             manualPreventLidSleep = false
             automaticPreventLidSleep = false
+            lidPolicyGeneration &+= 1
             lastLidDesired = nil
             applyLidContinuationPolicy(forceCheck: true)
             return
         }
         manualPreventLidSleep = true
+        lidPolicyGeneration &+= 1
         if powerHelper.access == .enabled {
             lastLidDesired = nil
             applyLidContinuationPolicy(forceCheck: true)

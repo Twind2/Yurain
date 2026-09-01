@@ -80,6 +80,17 @@ final class PowerHelperClient {
 #endif
     }
 
+    func reregister() throws {
+#if YURAIN_ADHOC_BUILD && !YURAIN_INSECURE_ADHOC_BUILD
+        throw NSError(domain: "Yurain.PowerHelper", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "临时签名构建不支持电源辅助程序"])
+#else
+        let currentService = service
+        if currentService.status == .enabled { try currentService.unregister() }
+        try currentService.register()
+#endif
+    }
+
     func openApprovalSettings() {
 #if !YURAIN_ADHOC_BUILD || YURAIN_INSECURE_ADHOC_BUILD
         SMAppService.openSystemSettingsLoginItems()
