@@ -9,6 +9,12 @@ Yurain 是一款轻量的 macOS 菜单栏工具，用来查看 USB‑C 与 MagSa
 > 当前版本：1.0.6 · 支持 macOS 13 及以上 · Apple Silicon
 
 <p align="center">
+  <a href="https://github.com/Twind2/Yurain/stargazers"><img src="https://img.shields.io/github/stars/Twind2/Yurain?style=flat-square&logo=github" alt="GitHub Stars"></a>
+  <a href="https://github.com/Twind2/Yurain/releases"><img src="https://img.shields.io/github/downloads/Twind2/Yurain/total?style=flat-square" alt="GitHub Downloads"></a>
+  <a href="https://github.com/Twind2/Yurain/releases/latest"><img src="https://img.shields.io/github/v/release/Twind2/Yurain?style=flat-square" alt="Latest Release"></a>
+</p>
+
+<p align="center">
   <img src="pic/yurain-overview.png" width="45%" alt="Yurain 运行控制与端口状态">
   <img src="pic/yurain-cable-details.png" width="45%" alt="Yurain 线缆详情">
 </p>
