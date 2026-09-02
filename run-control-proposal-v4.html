@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yurain · 运行控制 · 方案 D</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --window: #24252d;
+      --group: #303139;
+      --group-hover: #3a3b45;
+      --line: rgba(255,255,255,.10);
+      --text: #f5f5f7;
+      --secondary: #a9aab4;
+      --tertiary: #777985;
+      --green: #32d583;
+      --blue: #64aeff;
+      --orange: #ffb454;
+      --red: #ff6e73;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      padding: 30px 16px 80px;
+      display: grid;
+      justify-items: center;
+      align-content: center;
+      color: var(--text);
+      background: radial-gradient(circle at 50% 0, #2d3b55 0, transparent 38%), #15161b;
+      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    }
+    button { color: inherit; font: inherit; }
+    .popover { width: 430px; overflow: hidden; border: 1px solid rgba(255,255,255,.16); border-radius: 18px; background: var(--window); box-shadow: 0 24px 65px rgba(0,0,0,.48), inset 0 1px rgba(255,255,255,.06); }
+    .inner { padding: 17px; }
+    .hidden { display: none !important; }
+
+    .header { display: flex; align-items: center; gap: 10px; }
+    .header-icon { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 8px; color: #e0efff; background: linear-gradient(145deg, #4d9ff2, #275aa9); box-shadow: inset 0 1px rgba(255,255,255,.25); }
+    .header-icon svg { width: 17px; height: 17px; }
+    .title-wrap { flex: 1; }
+    .app-name { color: var(--secondary); font-size: 11px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -.3px; }
+    h2 { margin: 0; font-size: 13px; }
+    p { margin: 0; }
+    .power { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 7px; color: #c5e1ff; background: rgba(100,174,255,.11); font-size: 11px; white-space: nowrap; }
+
+    .live-status { margin: 17px 0 19px; padding: 12px 13px; border-left: 3px solid var(--green); border-radius: 0 10px 10px 0; background: rgba(50,213,131,.08); transition: border-color .2s, background .2s; }
+    .live-status.warning { border-color: var(--orange); background: rgba(255,180,84,.09); }
+    .live-status.neutral { border-color: var(--tertiary); background: rgba(255,255,255,.05); }
+    .live-kicker { display: flex; align-items: center; justify-content: space-between; color: var(--secondary); font-size: 11px; }
+    .live-badge { display: inline-flex; align-items: center; gap: 5px; color: var(--green); font-weight: 600; }
+    .live-status.warning .live-badge { color: var(--orange); }
+    .live-status.neutral .live-badge { color: var(--secondary); }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .live-title { margin-top: 9px; font-size: 16px; font-weight: 700; }
+    .live-detail { margin-top: 3px; color: var(--secondary); font-size: 10px; }
+    .live-action { margin-top: 8px; padding: 0; border: 0; color: var(--blue); background: transparent; cursor: pointer; font-size: 10px; }
+    .live-action:hover { text-decoration: underline; }
+    .live-pairs { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 9px; }
+    .live-pair { padding: 8px 9px; border-radius: 8px; background: rgba(0,0,0,.13); }
+    .live-pair-head { display: flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 10px; }
+    .pair-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tertiary); }
+    .live-pair.on .pair-dot { background: var(--green); box-shadow: 0 0 0 3px rgba(50,213,131,.12); }
+    .live-pair.lid.on .pair-dot { background: var(--orange); box-shadow: 0 0 0 3px rgba(255,180,84,.12); }
+    .live-pair-value { margin-top: 4px; font-size: 12px; font-weight: 600; }
+    .live-pair.on .live-pair-value { color: var(--green); }
+    .live-pair.lid.on .live-pair-value { color: var(--orange); }
+
+    .section { margin-top: 18px; }
+    .section:first-of-type { margin-top: 0; }
+    .section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 2px 7px; }
+    .section-head span { color: var(--tertiary); font-size: 11px; }
+    .group { overflow: hidden; border: 1px solid rgba(255,255,255,.065); border-radius: 10px; background: var(--group); }
+
+    .control-row { display: flex; align-items: center; min-height: 66px; gap: 10px; padding: 11px 12px; }
+    .control-row + .control-row { border-top: 1px solid var(--line); }
+    .control-icon { width: 29px; height: 29px; flex: 0 0 29px; display: grid; place-items: center; border-radius: 8px; color: var(--secondary); background: rgba(255,255,255,.075); }
+    .control-icon.green { color: var(--green); background: rgba(50,213,131,.12); }
+    .control-icon.orange { color: var(--orange); background: rgba(255,180,84,.12); }
+    .control-copy { min-width: 0; flex: 1; }
+    .control-name { font-weight: 600; }
+    .control-description { margin-top: 2px; color: var(--secondary); font-size: 10px; }
+    .control-side { display: flex; align-items: center; gap: 8px; margin-left: 5px; }
+    .control-state { color: var(--tertiary); text-align: right; font-size: 10px; white-space: nowrap; }
+    .control-state.manual { color: var(--green); }
+    .control-state.auto { color: var(--blue); }
+    .control-state.warn { color: var(--orange); }
+    .switch { position: relative; width: 36px; height: 21px; flex: 0 0 36px; padding: 0; border: 0; border-radius: 12px; background: #5c5d66; cursor: pointer; transition: background .18s; }
+    .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 17px; height: 17px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); transition: transform .18s; }
+    .switch[aria-checked="true"] { background: var(--green); }
+    .switch[aria-checked="true"]::after { transform: translateX(15px); }
+    .switch.warning[aria-checked="true"] { background: var(--orange); }
+    .switch:focus-visible, button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+    .logic-note { display: flex; gap: 6px; margin-top: 7px; padding: 7px 9px; color: var(--secondary); border-radius: 7px; background: rgba(255,255,255,.045); font-size: 10px; }
+    .logic-note svg { flex: 0 0 auto; margin-top: 1px; color: var(--blue); }
+
+    .device-row { display: flex; align-items: center; min-height: 65px; gap: 9px; padding: 8px 11px; cursor: pointer; transition: background .15s; }
+    .device-row + .device-row { border-top: 1px solid var(--line); }
+    .device-row:hover { background: var(--group-hover); }
+    .device-mark { width: 28px; height: 28px; flex: 0 0 28px; display: grid; place-items: center; border-radius: 7px; color: var(--tertiary); background: rgba(255,255,255,.075); font-size: 15px; }
+    .device-mark.guard { color: var(--green); background: rgba(50,213,131,.12); }
+    .device-mark.input { color: var(--blue); background: rgba(100,174,255,.12); }
+    .device-copy { min-width: 0; flex: 1; }
+    .device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .device-name span { color: var(--secondary); font-weight: 400; }
+    .device-sub { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--secondary); font-size: 10px; }
+    .device-rules { display: flex; justify-content: flex-end; gap: 4px; margin-top: 3px; }
+    .rule-pill { padding: 2px 5px; border-radius: 4px; color: var(--tertiary); background: rgba(255,255,255,.07); font-size: 9px; }
+    .rule-pill.guard.on { color: var(--green); background: rgba(50,213,131,.12); }
+    .rule-pill.lid.on { color: var(--orange); background: rgba(255,180,84,.12); }
+    .rule-pill.input { color: var(--blue); background: rgba(100,174,255,.11); }
+    .chevron { margin-left: 2px; color: var(--tertiary); font-size: 17px; }
+    .rule-note { padding: 7px 11px; border-top: 1px solid var(--line); color: var(--tertiary); font-size: 10px; }
+
+    .quick { display: flex; gap: 7px; margin-top: 18px; }
+    .quick button { min-height: 34px; padding: 7px 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; background: rgba(255,255,255,.075); cursor: pointer; }
+    .quick button:hover { background: rgba(255,255,255,.14); }
+    .quick .screen { flex: 1; color: #e5f2ff; border-color: rgba(100,174,255,.4); background: rgba(100,174,255,.14); }
+    .quick .screen:hover { background: rgba(100,174,255,.23); }
+    .footer { display: flex; justify-content: space-between; margin-top: 13px; color: var(--tertiary); font-size: 10px; }
+    .footer button { padding: 0; border: 0; color: inherit; background: transparent; cursor: pointer; }
+    .footer button:hover { color: var(--secondary); }
+
+    .detail-header { display: flex; align-items: center; gap: 8px; }
+    .back { display: inline-flex; align-items: center; gap: 3px; padding: 4px 5px 4px 0; border: 0; color: var(--blue); background: transparent; cursor: pointer; }
+    .back:hover { color: #a8d3ff; }
+    .detail-kind { flex: 1; text-align: right; color: var(--secondary); font-size: 11px; }
+    .device-hero { display: flex; align-items: center; gap: 11px; margin: 19px 1px 21px; }
+    .hero-mark { width: 39px; height: 39px; display: grid; place-items: center; border-radius: 10px; color: var(--green); background: rgba(50,213,131,.13); font-size: 21px; }
+    .hero-mark.input { color: var(--blue); background: rgba(100,174,255,.13); }
+    .hero-name { font-size: 18px; font-weight: 700; }
+    .hero-sub { margin-top: 2px; color: var(--secondary); font-size: 11px; }
+    .detail-section-title { margin: 0 2px 7px; font-size: 13px; }
+    .detail-row { display: flex; align-items: center; min-height: 67px; gap: 10px; padding: 10px 11px; }
+    .detail-row + .detail-row { border-top: 1px solid var(--line); }
+    .detail-row-copy { min-width: 0; flex: 1; }
+    .detail-row-name { font-weight: 600; }
+    .detail-row-description { margin-top: 2px; color: var(--secondary); font-size: 10px; }
+    .detail-row-side { display: flex; align-items: center; gap: 8px; }
+    .detail-row-state { color: var(--tertiary); font-size: 10px; }
+    .detail-row-state.on { color: var(--green); }
+    .detail-row-state.lid-on { color: var(--orange); }
+    .detail-risk { display: flex; gap: 6px; margin-top: 9px; padding: 8px 10px; border-radius: 8px; color: #ffd99d; background: rgba(255,180,84,.10); font-size: 10px; }
+    .detail-risk svg { flex: 0 0 auto; margin-top: 1px; }
+    .detail-info { display: flex; gap: 6px; margin-top: 9px; padding: 8px 10px; border-radius: 8px; color: var(--secondary); background: rgba(100,174,255,.075); font-size: 10px; }
+    .detail-info svg { flex: 0 0 auto; color: var(--blue); }
+    .detail-actions { display: flex; gap: 7px; margin-top: 20px; }
+    .detail-actions button { min-height: 34px; padding: 7px 12px; border-radius: 8px; cursor: pointer; }
+    .detail-actions .cancel { border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.075); }
+    .detail-actions .save { flex: 1; border: 1px solid rgba(100,174,255,.4); color: #e5f2ff; background: rgba(100,174,255,.16); }
+    .detail-actions button:hover { filter: brightness(1.15); }
+    .detail-actions .forget { margin-left: auto; border: 0; color: var(--red); background: transparent; }
+
+    .preview-tools { width: 430px; margin-top: 12px; padding: 8px 10px; border: 1px dashed rgba(255,255,255,.16); border-radius: 9px; color: var(--tertiary); font-size: 10px; }
+    .preview-tools strong { color: var(--secondary); font-weight: 550; }
+    .preview-tools button { margin: 5px 4px 0 0; padding: 4px 7px; border: 1px solid rgba(255,255,255,.12); border-radius: 5px; color: var(--secondary); background: rgba(255,255,255,.05); cursor: pointer; font-size: 10px; }
+    .preview-tools button:hover { color: var(--text); background: rgba(255,255,255,.1); }
+
+    .modal-backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.48); }
+    .modal { width: min(360px, 100%); padding: 18px; border: 1px solid rgba(255,255,255,.18); border-radius: 14px; background: #2a2b34; box-shadow: 0 20px 60px rgba(0,0,0,.55); }
+    .modal-icon { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 9px; color: var(--orange); background: rgba(255,180,84,.14); font-size: 17px; }
+    .modal h2 { margin-top: 11px; font-size: 17px; }
+    .modal p { margin-top: 7px; color: var(--secondary); font-size: 11px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 17px; }
+    .modal-actions button { padding: 7px 11px; border: 1px solid rgba(255,255,255,.12); border-radius: 7px; background: rgba(255,255,255,.07); cursor: pointer; }
+    .modal-actions .confirm { border-color: transparent; color: #291b08; background: var(--orange); }
+    .toast { position: fixed; left: 50%; bottom: 23px; padding: 8px 12px; border: 1px solid rgba(255,255,255,.13); border-radius: 8px; opacity: 0; transform: translate(-50%, 8px); color: var(--text); background: rgba(42,43,52,.97); box-shadow: 0 8px 24px rgba(0,0,0,.35); pointer-events: none; transition: opacity .18s, transform .18s; }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    @media (max-width: 470px) {
+      body { padding: 0 0 70px; align-content: start; }
+      .popover, .preview-tools { width: 100%; border-radius: 0; }
+      .popover { min-height: 100vh; border-width: 0 0 1px; }
+      .preview-tools { border-right: 0; border-left: 0; border-radius: 0; }
+      .live-pairs { grid-template-columns: 1fr; }
+      .control-state { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="popover" aria-label="Yurain 运行控制方案 D">
+    <div class="inner">
+      <section id="mainView">
+        <header class="header">
+          <div class="header-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2 5 13h6l-.5 9L19 10h-6z"/></svg></div>
+          <div class="title-wrap"><div class="app-name">Yurain</div><h1>运行控制</h1></div>
+          <div class="power">⚡ 已接电 · 65 W</div>
+        </header>
+
+        <section class="live-status" id="liveStatus">
+          <div class="live-kicker"><span>当前生效状态</span><span class="live-badge"><i class="live-dot"></i><span id="liveBadge">自动规则</span></span></div>
+          <div class="live-pairs">
+            <div class="live-pair" id="liveGuard"><div class="live-pair-head"><i class="pair-dot"></i><span>防止自动睡眠</span></div><div class="live-pair-value" id="liveGuardValue">已开启</div></div>
+            <div class="live-pair lid" id="liveLid"><div class="live-pair-head"><i class="pair-dot"></i><span>合盖继续运行</span></div><div class="live-pair-value" id="liveLidValue">未开启</div></div>
+          </div>
+          <div class="live-detail" id="liveDetail">防止自动睡眠 · 由 F50 的设备规则触发</div>
+          <button class="live-action hidden" id="clearManual">清除手动控制，恢复设备规则</button>
+        </section>
+
+        <section class="section">
+          <div class="section-head"><h2>手动控制</h2><span>只作用于当前会话</span></div>
+          <div class="group">
+            <div class="control-row">
+              <div class="control-icon green" aria-hidden="true">◔</div>
+              <div class="control-copy"><div class="control-name">防止自动睡眠</div><div class="control-description">闲置时保持唤醒；合盖仍会正常睡眠</div></div>
+              <div class="control-side"><span class="control-state" id="manualGuardState">设备规则生效</span><button class="switch" id="manualGuardSwitch" role="switch" aria-checked="false" aria-label="手动开启防止自动睡眠"></button></div>
+            </div>
+            <div class="control-row">
+              <div class="control-icon orange" aria-hidden="true">▱</div>
+              <div class="control-copy"><div class="control-name">合盖继续运行</div><div class="control-description">合盖后关闭屏幕，Mac 与后台任务继续运行</div></div>
+              <div class="control-side"><span class="control-state" id="manualLidState">未开启</span><button class="switch warning" id="manualLidSwitch" role="switch" aria-checked="false" aria-label="手动开启合盖继续运行"></button></div>
+            </div>
+          </div>
+          <div class="logic-note"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span>两项是独立控制，可以同时开启。手动控制与设备规则叠加，关闭手动开关不会删除设备规则。</span></div>
+        </section>
+
+        <section class="section">
+          <div class="section-head"><h2>设备规则</h2><span id="ruleSummary">1 条设备规则 · 2 个已连接</span></div>
+          <div class="group" id="deviceList"></div>
+          <div class="rule-note">点击设备进入设置；每台设备分别设置“防止自动睡眠”和“合盖继续运行”。MagSafe 只显示充电状态。</div>
+        </section>
+
+        <section class="quick"><button class="screen" id="screenButton">▣　立即关闭屏幕</button><button id="refreshButton">↻ 刷新</button></section>
+        <footer class="footer"><button id="settingsButton">设置…</button><button id="quitButton">退出 Yurain</button></footer>
+      </section>
+
+      <section id="detailView" class="hidden">
+        <header class="detail-header"><button class="back" id="backButton">‹　设备规则</button><span class="detail-kind" id="detailKind"></span></header>
+        <div class="device-hero"><div class="hero-mark" id="heroMark">⎋</div><div><div class="hero-name" id="detailName">F50</div><div class="hero-sub" id="detailSub">Port2 (USB-C) · 已连接</div></div></div>
+        <h2 class="detail-section-title">插入时自动执行</h2>
+        <div class="group">
+          <div class="detail-row"><div class="control-icon green" aria-hidden="true">◔</div><div class="detail-row-copy"><div class="detail-row-name">防止自动睡眠</div><div class="detail-row-description">这台设备插入时，防止 Mac 因闲置而睡眠</div></div><div class="detail-row-side"><span class="detail-row-state" id="draftGuardState">关闭</span><button class="switch" id="draftGuardSwitch" role="switch" aria-checked="false" aria-label="设备插入时防止自动睡眠"></button></div></div>
+          <div class="detail-row"><div class="control-icon orange" aria-hidden="true">▱</div><div class="detail-row-copy"><div class="detail-row-name">合盖继续运行</div><div class="detail-row-description">这台设备插入时，合盖后继续运行后台任务</div></div><div class="detail-row-side"><span class="detail-row-state" id="draftLidState">关闭</span><button class="switch warning" id="draftLidSwitch" role="switch" aria-checked="false" aria-label="设备插入时合盖继续运行"></button></div></div>
+        </div>
+        <div class="detail-risk hidden" id="detailRisk"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.8 20h18.4z"/><path d="M12 9v5M12 17h.01"/></svg><span>合盖继续运行会停用所有系统睡眠。开启时请勿将 Mac 放入包内。</span></div>
+        <div class="detail-info"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span>这是设备的长期规则，只在设备真正插入时触发；不会改变上面的手动控制。</span></div>
+        <div class="detail-actions"><button class="cancel" id="detailCancel">取消</button><button class="save" id="detailSave">保存规则</button><button class="forget" id="forgetButton">清除规则</button></div>
+      </section>
+    </div>
+  </main>
+
+  <div class="preview-tools"><strong>交互预览：</strong>以下按钮仅用于演示独立规则和设备插拔，不会修改系统。<br><button id="insertPort1">插入 Port1（合盖规则）</button><button id="removeF50">拔出 F50</button><button id="resetDemo">重置演示</button></div>
+
+  <div class="modal-backdrop hidden" id="confirmModal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle"><div class="modal-icon">!</div><h2 id="confirmTitle">允许合盖后继续运行？</h2><p>开启后会停用所有系统睡眠。合盖时屏幕会关闭，但 Mac 和后台任务继续运行。请勿在开启时将 Mac 放入包内，以免持续发热和耗电。</p><div class="modal-actions"><button id="cancelConfirm">取消</button><button class="confirm" id="acceptConfirm">继续开启</button></div></div></div>
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    const clone = value => JSON.parse(JSON.stringify(value));
+    const initialDevices = {
+      f50: { id: 'f50', title: 'F50', port: 'Port2 (USB-C)', connected: true, kind: 'device', power: '1.41 W 输出', rules: { guard: true, lid: false }, editable: true, mark: '⎋' },
+      magsafe: { id: 'magsafe', title: '充电中', port: 'MagSafe', connected: true, kind: 'input', power: '12.9 W 输入', rules: { guard: false, lid: false }, editable: false, mark: '⚡' },
+      port1: { id: 'port1', title: 'Port1 (USB-C)', port: 'Port1 (USB-C)', connected: false, kind: 'device', power: '', rules: { guard: false, lid: true }, editable: true, mark: '◌' }
+    };
+    const state = { manual: { guard: false, lid: false }, devices: clone(initialDevices), detailID: null, draft: { guard: false, lid: false }, pending: null };
+    let toastTimer;
+
+    const $ = selector => document.querySelector(selector);
+    const $$ = selector => Array.from(document.querySelectorAll(selector));
+    const labels = { guard: '防止自动睡眠', lid: '合盖继续运行' };
+
+    function showToast(message) {
+      const toast = $('#toast');
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+    }
+
+    function sourcesFor(key) {
+      const sources = [];
+      if (state.manual[key]) sources.push('手动控制');
+      Object.values(state.devices).forEach(device => {
+        if (device.connected && device.editable && device.rules[key]) sources.push(device.title);
+      });
+      return sources;
+    }
+
+    function effective(key) { return sourcesFor(key).length > 0; }
+
+    function renderStatus() {
+      const guardOn = effective('guard');
+      const lidOn = effective('lid');
+      const guardSources = sourcesFor('guard');
+      const lidSources = sourcesFor('lid');
+      const live = $('#liveStatus');
+      live.classList.toggle('warning', lidOn);
+      live.classList.toggle('neutral', !guardOn && !lidOn);
+      $('#liveGuard').classList.toggle('on', guardOn);
+      $('#liveLid').classList.toggle('on', lidOn);
+      $('#liveGuardValue').textContent = guardOn ? '已开启' : '未开启';
+      $('#liveLidValue').textContent = lidOn ? '已开启' : '未开启';
+      $('#liveBadge').textContent = guardOn || lidOn ? '正在运行' : '未运行';
+
+      const details = [];
+      if (guardOn) details.push(`防止自动睡眠：${guardSources.join('、')}`);
+      if (lidOn) details.push(`合盖继续运行：${lidSources.join('、')}`);
+      $('#liveDetail').textContent = details.length ? details.join('　·　') : '当前没有运行控制，Mac 将按系统策略正常睡眠';
+      $('#clearManual').classList.toggle('hidden', !state.manual.guard && !state.manual.lid);
+    }
+
+    function renderManual() {
+      const guardOn = effective('guard');
+      const lidOn = effective('lid');
+      const guardState = $('#manualGuardState');
+      const lidState = $('#manualLidState');
+      $('#manualGuardSwitch').setAttribute('aria-checked', String(state.manual.guard));
+      $('#manualLidSwitch').setAttribute('aria-checked', String(state.manual.lid));
+      guardState.textContent = state.manual.guard ? '手动开启' : (guardOn ? '设备规则生效' : '未开启');
+      lidState.textContent = state.manual.lid ? '手动开启' : (lidOn ? '设备规则生效' : '未开启');
+      guardState.className = `control-state ${state.manual.guard ? 'manual' : (guardOn ? 'auto' : '')}`;
+      lidState.className = `control-state ${state.manual.lid ? 'warn' : (lidOn ? 'auto' : '')}`;
+    }
+
+    function renderDevices() {
+      const list = $('#deviceList');
+      list.innerHTML = '';
+      Object.values(state.devices).forEach(device => {
+        const row = document.createElement('div');
+        row.className = 'device-row';
+        row.innerHTML = `
+          <div class="device-mark ${device.kind === 'input' ? 'input' : (device.connected && (device.rules.guard || device.rules.lid) ? 'guard' : '')}">${device.mark}</div>
+          <div class="device-copy">
+            <div class="device-name">${device.port} <span>— ${device.title}</span></div>
+            <div class="device-sub">${device.connected ? device.power : '端口未连接'}</div>
+            ${device.editable ? `<div class="device-rules"><span class="rule-pill guard ${device.rules.guard ? 'on' : ''}">◔ ${device.rules.guard ? '防睡眠' : '防睡眠—'}</span><span class="rule-pill lid ${device.rules.lid ? 'on' : ''}">▱ ${device.rules.lid ? '合盖运行' : '合盖—'}</span></div>` : `<div class="device-rules"><span class="rule-pill input">充电输入 · 不参与休眠规则</span></div>`}
+          </div>
+          ${device.editable ? '<div class="chevron">›</div>' : ''}`;
+        row.addEventListener('click', () => openDevice(device.id));
+        list.appendChild(row);
+      });
+      const connected = Object.values(state.devices).filter(device => device.connected).length;
+      const rules = Object.values(state.devices).filter(device => device.editable && (device.rules.guard || device.rules.lid)).length;
+      $('#ruleSummary').textContent = `${rules} 条设备规则 · ${connected} 个已连接`;
+    }
+
+    function render() { renderStatus(); renderManual(); renderDevices(); }
+
+    function toggleManual(key) {
+      const next = !state.manual[key];
+      if (key === 'lid' && next) {
+        state.pending = { type: 'manual', key };
+        $('#confirmModal').classList.remove('hidden');
+        return;
+      }
+      state.manual[key] = next;
+      render();
+      showToast(next ? `已手动开启${labels[key]}` : `已关闭手动${labels[key]}`);
+    }
+
+    function openDevice(id) {
+      const device = state.devices[id];
+      if (!device || !device.editable) { showToast('MagSafe 只显示充电状态，不参与休眠规则'); return; }
+      state.detailID = id;
+      state.draft = clone(device.rules);
+      $('#mainView').classList.add('hidden');
+      $('#detailView').classList.remove('hidden');
+      $('#detailKind').textContent = device.connected ? '已连接' : '未连接';
+      $('#heroMark').textContent = device.mark;
+      $('#heroMark').classList.toggle('input', device.kind === 'input');
+      $('#detailName').textContent = device.title;
+      $('#detailSub').textContent = `${device.port} · ${device.connected ? '已连接' : '未连接'}`;
+      renderDetail();
+    }
+
+    function renderDetail() {
+      $('#draftGuardSwitch').setAttribute('aria-checked', String(state.draft.guard));
+      $('#draftLidSwitch').setAttribute('aria-checked', String(state.draft.lid));
+      $('#draftGuardState').textContent = state.draft.guard ? '开启' : '关闭';
+      $('#draftLidState').textContent = state.draft.lid ? '开启' : '关闭';
+      $('#draftGuardState').className = `detail-row-state ${state.draft.guard ? 'on' : ''}`;
+      $('#draftLidState').className = `detail-row-state ${state.draft.lid ? 'lid-on' : ''}`;
+      $('#detailRisk').classList.toggle('hidden', !state.draft.lid);
+    }
+
+    function closeDevice() {
+      state.detailID = null;
+      $('#detailView').classList.add('hidden');
+      $('#mainView').classList.remove('hidden');
+      render();
+    }
+
+    function saveDevice() {
+      const device = state.devices[state.detailID];
+      if (!device) return;
+      if (state.draft.lid && !device.rules.lid) {
+        state.pending = { type: 'device', id: device.id, rules: clone(state.draft) };
+        $('#confirmModal').classList.remove('hidden');
+        return;
+      }
+      device.rules = clone(state.draft);
+      showToast(`已保存「${device.title}」的设备规则`);
+      closeDevice();
+    }
+
+    function confirmPending() {
+      const action = state.pending;
+      state.pending = null;
+      $('#confirmModal').classList.add('hidden');
+      if (!action) return;
+      if (action.type === 'manual') {
+        state.manual[action.key] = true;
+        render();
+        showToast(`已手动开启${labels[action.key]}`);
+      } else {
+        state.devices[action.id].rules = action.rules;
+        showToast(`已保存「${state.devices[action.id].title}」的设备规则`);
+        closeDevice();
+      }
+    }
+
+    function cancelPending() { state.pending = null; $('#confirmModal').classList.add('hidden'); }
+
+    $('#manualGuardSwitch').addEventListener('click', () => toggleManual('guard'));
+    $('#manualLidSwitch').addEventListener('click', () => toggleManual('lid'));
+    $('#manualGuardSwitch').addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleManual('guard'); } });
+    $('#manualLidSwitch').addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleManual('lid'); } });
+    $('#draftGuardSwitch').addEventListener('click', () => { state.draft.guard = !state.draft.guard; renderDetail(); });
+    $('#draftLidSwitch').addEventListener('click', () => { state.draft.lid = !state.draft.lid; renderDetail(); });
+    $('#clearManual').addEventListener('click', () => { state.manual.guard = false; state.manual.lid = false; render(); showToast('已清除手动控制'); });
+    $('#backButton').addEventListener('click', closeDevice);
+    $('#detailCancel').addEventListener('click', closeDevice);
+    $('#detailSave').addEventListener('click', saveDevice);
+    $('#forgetButton').addEventListener('click', () => { const device = state.devices[state.detailID]; if (!device) return; device.rules = { guard: false, lid: false }; showToast(`已清除「${device.title}」的设备规则`); closeDevice(); });
+    $('#cancelConfirm').addEventListener('click', cancelPending);
+    $('#acceptConfirm').addEventListener('click', confirmPending);
+    $('#confirmModal').addEventListener('click', event => { if (event.target.id === 'confirmModal') cancelPending(); });
+    $('#screenButton').addEventListener('click', () => showToast('预览：将立即关闭屏幕'));
+    $('#refreshButton').addEventListener('click', () => showToast('状态已刷新'));
+    $('#settingsButton').addEventListener('click', () => showToast('预览：打开设置'));
+    $('#quitButton').addEventListener('click', () => showToast('预览模式不会退出应用'));
+    $('#insertPort1').addEventListener('click', () => { state.devices.port1.connected = true; render(); showToast('Port1 已插入：合盖规则独立生效'); });
+    $('#removeF50').addEventListener('click', () => { state.devices.f50.connected = false; render(); showToast('F50 已拔出：仅撤销它触发的防睡眠'); });
+    $('#resetDemo').addEventListener('click', () => { state.manual = { guard: false, lid: false }; state.devices = clone(initialDevices); closeDevice(); showToast('已重置演示状态'); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { if (!$('#confirmModal').classList.contains('hidden')) cancelPending(); else if (!$('#detailView').classList.contains('hidden')) closeDevice(); } });
+
+    render();
+  </script>
+</body>
+</html>

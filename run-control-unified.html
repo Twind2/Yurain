@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yurain · 统一运行控制</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --window: #24252d;
+      --group: #303139;
+      --group-hover: #3a3b45;
+      --line: rgba(255,255,255,.10);
+      --text: #f5f5f7;
+      --secondary: #a9aab4;
+      --tertiary: #777985;
+      --blue: #64aeff;
+      --green: #32d583;
+      --orange: #ffb454;
+      --red: #ff6e73;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      padding: 30px 16px 80px;
+      display: grid;
+      justify-items: center;
+      align-content: center;
+      color: var(--text);
+      background: radial-gradient(circle at 50% 0, #2d3b55 0, transparent 38%), #15161b;
+      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    }
+    button { color: inherit; font: inherit; }
+    .popover { width: 430px; overflow: hidden; border: 1px solid rgba(255,255,255,.16); border-radius: 18px; background: var(--window); box-shadow: 0 24px 65px rgba(0,0,0,.48), inset 0 1px rgba(255,255,255,.06); }
+    .inner { padding: 17px; }
+    .hidden { display: none !important; }
+
+    .header { display: flex; align-items: center; gap: 10px; }
+    .header-icon { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 8px; color: #e0efff; background: linear-gradient(145deg, #4d9ff2, #275aa9); box-shadow: inset 0 1px rgba(255,255,255,.25); }
+    .header-icon svg { width: 17px; height: 17px; }
+    .title-wrap { flex: 1; }
+    .app-name { color: var(--secondary); font-size: 11px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -.3px; }
+    h2 { margin: 0; font-size: 13px; }
+    p { margin: 0; }
+    .power { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 7px; color: #c5e1ff; background: rgba(100,174,255,.11); font-size: 11px; white-space: nowrap; }
+
+    .current {
+      margin: 17px 0 19px;
+      padding: 13px 14px;
+      border-left: 3px solid var(--green);
+      border-radius: 0 11px 11px 0;
+      background: rgba(50,213,131,.08);
+      transition: border-color .2s, background .2s;
+    }
+    .current.warning { border-color: var(--orange); background: rgba(255,180,84,.09); }
+    .current.neutral { border-color: var(--tertiary); background: rgba(255,255,255,.05); }
+    .current.kicker { display: flex; align-items: center; justify-content: space-between; color: var(--secondary); font-size: 11px; }
+    .current-head { display: flex; align-items: center; justify-content: space-between; color: var(--secondary); font-size: 11px; }
+    .source-badge { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--green); }
+    .current.warning .source-badge { color: var(--orange); }
+    .current.neutral .source-badge { color: var(--secondary); }
+    .source-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .current-level { display: flex; align-items: center; gap: 9px; margin-top: 10px; }
+    .level-icon { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 8px; color: var(--green); background: rgba(50,213,131,.13); font-size: 17px; }
+    .current.warning .level-icon { color: var(--orange); background: rgba(255,180,84,.14); }
+    .current.neutral .level-icon { color: var(--tertiary); background: rgba(255,255,255,.08); }
+    .level-title { font-size: 17px; font-weight: 700; letter-spacing: -.2px; }
+    .current-detail { margin: 5px 0 0 38px; color: var(--secondary); font-size: 10px; }
+    .current-action { margin: 8px 0 0 38px; padding: 0; border: 0; color: var(--blue); background: transparent; cursor: pointer; font-size: 10px; }
+    .current-action:hover { text-decoration: underline; }
+
+    .section { margin-top: 18px; }
+    .section:first-of-type { margin-top: 0; }
+    .section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 2px 7px; }
+    .section-head span { color: var(--tertiary); font-size: 11px; }
+    .group { overflow: hidden; border: 1px solid rgba(255,255,255,.065); border-radius: 10px; background: var(--group); }
+
+    .levels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    .level-button { min-height: 59px; padding: 7px 3px 6px; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; color: var(--secondary); background: var(--group); cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+    .level-button:hover { color: var(--text); background: var(--group-hover); }
+    .level-button.selected { border-color: rgba(100,174,255,.68); color: #e1f0ff; background: rgba(100,174,255,.16); }
+    .level-button[data-mode="prevent"].selected { border-color: rgba(50,213,131,.62); color: #d8ffe9; background: rgba(50,213,131,.13); }
+    .level-button[data-mode="lid"].selected { border-color: rgba(255,180,84,.66); color: #ffe3b8; background: rgba(255,180,84,.14); }
+    .level-symbol { height: 20px; display: grid; place-items: center; font-size: 16px; }
+    .level-name { margin-top: 3px; font-size: 10px; font-weight: 600; white-space: nowrap; }
+    .level-caption { display: flex; gap: 6px; margin-top: 7px; padding: 7px 9px; color: var(--secondary); border-radius: 7px; background: rgba(255,255,255,.045); font-size: 10px; }
+    .level-caption svg { flex: 0 0 auto; margin-top: 1px; color: var(--blue); }
+
+    .device-row { display: flex; align-items: center; min-height: 66px; gap: 9px; padding: 8px 11px; cursor: pointer; transition: background .15s; }
+    .device-row + .device-row { border-top: 1px solid var(--line); }
+    .device-row:hover { background: var(--group-hover); }
+    .device-mark { width: 28px; height: 28px; flex: 0 0 28px; display: grid; place-items: center; border-radius: 7px; color: var(--tertiary); background: rgba(255,255,255,.075); font-size: 15px; }
+    .device-mark.active { color: var(--green); background: rgba(50,213,131,.12); }
+    .device-mark.lid { color: var(--orange); background: rgba(255,180,84,.12); }
+    .device-mark.input { color: var(--blue); background: rgba(100,174,255,.12); }
+    .device-copy { min-width: 0; flex: 1; }
+    .device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .device-name span { color: var(--secondary); font-weight: 400; }
+    .device-sub { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--secondary); font-size: 10px; }
+    .device-rule { text-align: right; white-space: nowrap; }
+    .device-rule-title { font-size: 11px; font-weight: 600; }
+    .device-rule-title.prevent { color: var(--green); }
+    .device-rule-title.lid { color: var(--orange); }
+    .device-rule-title.input { color: var(--blue); }
+    .device-rule-sub { margin-top: 2px; color: var(--tertiary); font-size: 9px; }
+    .chevron { margin-left: 2px; color: var(--tertiary); font-size: 17px; }
+    .device-note { padding: 7px 11px; border-top: 1px solid var(--line); color: var(--tertiary); font-size: 10px; }
+
+    .quick { display: flex; gap: 7px; margin-top: 18px; }
+    .quick button { min-height: 34px; padding: 7px 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; background: rgba(255,255,255,.075); cursor: pointer; }
+    .quick button:hover { background: rgba(255,255,255,.14); }
+    .quick .screen { flex: 1; color: #e5f2ff; border-color: rgba(100,174,255,.4); background: rgba(100,174,255,.14); }
+    .quick .screen:hover { background: rgba(100,174,255,.23); }
+    .footer { display: flex; justify-content: space-between; margin-top: 13px; color: var(--tertiary); font-size: 10px; }
+    .footer button { padding: 0; border: 0; color: inherit; background: transparent; cursor: pointer; }
+    .footer button:hover { color: var(--secondary); }
+
+    .detail-header { display: flex; align-items: center; gap: 8px; }
+    .back { display: inline-flex; align-items: center; gap: 3px; padding: 4px 5px 4px 0; border: 0; color: var(--blue); background: transparent; cursor: pointer; }
+    .back:hover { color: #a8d3ff; }
+    .detail-kind { flex: 1; text-align: right; color: var(--secondary); font-size: 11px; }
+    .device-hero { display: flex; align-items: center; gap: 11px; margin: 19px 1px 21px; }
+    .hero-mark { width: 39px; height: 39px; display: grid; place-items: center; border-radius: 10px; color: var(--green); background: rgba(50,213,131,.13); font-size: 21px; }
+    .hero-mark.lid { color: var(--orange); background: rgba(255,180,84,.13); }
+    .hero-name { font-size: 18px; font-weight: 700; }
+    .hero-sub { margin-top: 2px; color: var(--secondary); font-size: 11px; }
+    .detail-title { margin: 0 2px 7px; font-size: 13px; }
+    .device-levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+    .device-level { min-height: 66px; padding: 7px 4px; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; color: var(--secondary); background: var(--group); cursor: pointer; }
+    .device-level:hover { color: var(--text); background: var(--group-hover); }
+    .device-level.selected { border-color: rgba(100,174,255,.68); color: #e1f0ff; background: rgba(100,174,255,.16); }
+    .device-level[data-policy="prevent"].selected { border-color: rgba(50,213,131,.62); color: #d8ffe9; background: rgba(50,213,131,.13); }
+    .device-level[data-policy="lid"].selected { border-color: rgba(255,180,84,.66); color: #ffe3b8; background: rgba(255,180,84,.14); }
+    .device-level strong { display: block; font-size: 11px; }
+    .device-level small { display: block; margin-top: 4px; font-size: 9px; }
+    .detail-risk { display: flex; gap: 6px; margin-top: 9px; padding: 8px 10px; border-radius: 8px; color: #ffd99d; background: rgba(255,180,84,.10); font-size: 10px; }
+    .detail-risk svg { flex: 0 0 auto; margin-top: 1px; }
+    .detail-info { display: flex; gap: 6px; margin-top: 9px; padding: 8px 10px; border-radius: 8px; color: var(--secondary); background: rgba(100,174,255,.075); font-size: 10px; }
+    .detail-info svg { flex: 0 0 auto; color: var(--blue); }
+    .detail-actions { display: flex; gap: 7px; margin-top: 20px; }
+    .detail-actions button { min-height: 34px; padding: 7px 12px; border-radius: 8px; cursor: pointer; }
+    .detail-actions .cancel { border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.075); }
+    .detail-actions .save { flex: 1; border: 1px solid rgba(100,174,255,.4); color: #e5f2ff; background: rgba(100,174,255,.16); }
+    .detail-actions button:hover { filter: brightness(1.15); }
+    .detail-actions .forget { margin-left: auto; border: 0; color: var(--red); background: transparent; }
+
+    .preview-tools { width: 430px; margin-top: 12px; padding: 8px 10px; border: 1px dashed rgba(255,255,255,.16); border-radius: 9px; color: var(--tertiary); font-size: 10px; }
+    .preview-tools strong { color: var(--secondary); font-weight: 550; }
+    .preview-tools button { margin: 5px 4px 0 0; padding: 4px 7px; border: 1px solid rgba(255,255,255,.12); border-radius: 5px; color: var(--secondary); background: rgba(255,255,255,.05); cursor: pointer; font-size: 10px; }
+    .preview-tools button:hover { color: var(--text); background: rgba(255,255,255,.1); }
+
+    .modal-backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.48); }
+    .modal { width: min(360px, 100%); padding: 18px; border: 1px solid rgba(255,255,255,.18); border-radius: 14px; background: #2a2b34; box-shadow: 0 20px 60px rgba(0,0,0,.55); }
+    .modal-icon { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 9px; color: var(--orange); background: rgba(255,180,84,.14); font-size: 17px; }
+    .modal h2 { margin-top: 11px; font-size: 17px; }
+    .modal p { margin-top: 7px; color: var(--secondary); font-size: 11px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 17px; }
+    .modal-actions button { padding: 7px 11px; border: 1px solid rgba(255,255,255,.12); border-radius: 7px; background: rgba(255,255,255,.07); cursor: pointer; }
+    .modal-actions .confirm { border-color: transparent; color: #291b08; background: var(--orange); }
+
+    @media (max-width: 470px) {
+      body { padding: 0 0 70px; align-content: start; }
+      .popover, .preview-tools { width: 100%; border-radius: 0; }
+      .popover { min-height: 100vh; border-width: 0 0 1px; }
+      .preview-tools { border-right: 0; border-left: 0; border-radius: 0; }
+      .levels { grid-template-columns: repeat(2, 1fr); }
+      .live-pairs { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="popover" aria-label="Yurain 统一运行控制预览">
+    <div class="inner">
+      <section id="mainView">
+        <header class="header">
+          <div class="header-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2 5 13h6l-.5 9L19 10h-6z"/></svg></div>
+          <div class="title-wrap"><div class="app-name">Yurain</div><h1>运行控制</h1></div>
+          <div class="power">⚡ 已接电 · 65 W</div>
+        </header>
+
+        <section class="current" id="currentCard">
+          <div class="current-head"><span>当前生效级别</span><span class="source-badge"><i class="source-dot"></i><span id="sourceBadge">自动规则</span></span></div>
+          <div class="current-level"><div class="level-icon" id="currentIcon">◔</div><div class="level-title" id="currentTitle">保持唤醒</div></div>
+          <div class="current-detail" id="currentDetail">自动跟随设备 · 由 F50 触发</div>
+          <button class="current-action hidden" id="clearManual">清除手动控制，恢复自动跟随设备</button>
+        </section>
+
+        <section class="section">
+          <div class="section-head"><h2>本次运行级别</h2><span id="modeText">自动跟随设备</span></div>
+          <div class="levels" role="group" aria-label="本次运行级别">
+            <button class="level-button selected" data-mode="auto" aria-pressed="true"><div class="level-symbol">⌘</div><div class="level-name">自动跟随</div></button>
+            <button class="level-button" data-mode="normal" aria-pressed="false"><div class="level-symbol">○</div><div class="level-name">正常睡眠</div></button>
+            <button class="level-button" data-mode="prevent" aria-pressed="false"><div class="level-symbol">◔</div><div class="level-name">保持唤醒</div></button>
+            <button class="level-button" data-mode="lid" aria-pressed="false"><div class="level-symbol">▱</div><div class="level-name">合盖运行</div></button>
+          </div>
+          <div class="level-caption" id="levelCaption"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span>自动模式按设备规则选择最高级别；保持唤醒不会阻止合盖睡眠，合盖运行会同时保持唤醒。</span></div>
+        </section>
+
+        <section class="section">
+          <div class="section-head"><h2>设备自动规则</h2><span id="ruleSummary">1 条规则 · 2 个已连接</span></div>
+          <div class="group" id="deviceList"></div>
+          <div class="device-note">每台设备只设置一个“插入时运行级别”。MagSafe 充电器只显示充电状态，不参与休眠规则。</div>
+        </section>
+
+        <section class="quick"><button class="screen" id="screenButton">▣　立即关闭屏幕</button><button id="refreshButton">↻ 刷新</button></section>
+        <footer class="footer"><button id="settingsButton">设置…</button><button id="quitButton">退出 Yurain</button></footer>
+      </section>
+
+      <section id="detailView" class="hidden">
+        <header class="detail-header"><button class="back" id="backButton">‹　设备自动规则</button><span class="detail-kind" id="detailKind"></span></header>
+        <div class="device-hero"><div class="hero-mark" id="heroMark">⎋</div><div><div class="hero-name" id="detailName">F50</div><div class="hero-sub" id="detailSub">Port2 (USB-C) · 已连接</div></div></div>
+        <h2 class="detail-title">插入时运行级别</h2>
+        <div class="device-levels" id="deviceLevels">
+          <button class="device-level" data-policy="normal"><strong>不干预</strong><small>正常睡眠</small></button>
+          <button class="device-level" data-policy="prevent"><strong>保持唤醒</strong><small>合盖仍睡眠</small></button>
+          <button class="device-level" data-policy="lid"><strong>合盖运行</strong><small>停用系统睡眠</small></button>
+        </div>
+        <div class="detail-risk hidden" id="detailRisk"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.8 20h18.4z"/><path d="M12 9v5M12 17h.01"/></svg><span>合盖运行会停用所有系统睡眠。开启时请勿将 Mac 放入包内，以免持续发热和耗电。</span></div>
+        <div class="detail-info"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span>设备规则只在“自动跟随”时参与当前状态；手动选择运行级别不会删除这条规则。</span></div>
+        <div class="detail-actions"><button class="cancel" id="detailCancel">取消</button><button class="save" id="detailSave">保存规则</button><button class="forget" id="forgetButton">清除规则</button></div>
+      </section>
+    </div>
+  </main>
+
+  <div class="preview-tools"><strong>交互预览：</strong>以下按钮仅用于演示规则联动和设备插拔，不会修改系统。<br><button id="insertPort1">插入 Port1（合盖规则）</button><button id="removeF50">拔出 F50</button><button id="resetDemo">重置演示</button></div>
+
+  <div class="modal-backdrop hidden" id="confirmModal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle"><div class="modal-icon">!</div><h2 id="confirmTitle">开启合盖运行？</h2><p>开启后会停用所有系统睡眠。合盖时屏幕会关闭，但 Mac 和后台任务继续运行。请勿在开启时将 Mac 放入包内，以免持续发热和耗电。</p><div class="modal-actions"><button id="cancelConfirm">取消</button><button class="confirm" id="acceptConfirm">继续开启</button></div></div></div>
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    const clone = value => JSON.parse(JSON.stringify(value));
+    const initialDevices = {
+      f50: { id: 'f50', title: 'F50', port: 'Port2 (USB-C)', connected: true, kind: 'device', power: '1.41 W 输出', level: 'prevent', editable: true, mark: '⎋' },
+      magsafe: { id: 'magsafe', title: '充电中', port: 'MagSafe', connected: true, kind: 'input', power: '12.9 W 输入', level: 'normal', editable: false, mark: '⚡' },
+      port1: { id: 'port1', title: 'Port1 (USB-C)', port: 'Port1 (USB-C)', connected: false, kind: 'device', power: '', level: 'lid', editable: true, mark: '◌' }
+    };
+    const state = { mode: 'auto', devices: clone(initialDevices), detailID: null, draftLevel: 'normal', pending: null };
+    const levelRank = { normal: 0, prevent: 1, lid: 2 };
+    const levelLabels = { auto: '自动跟随设备', normal: '正常睡眠', prevent: '保持唤醒', lid: '合盖运行' };
+    let toastTimer;
+
+    const $ = selector => document.querySelector(selector);
+    const $$ = selector => Array.from(document.querySelectorAll(selector));
+
+    function showToast(message) {
+      const toast = $('#toast');
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+    }
+
+    function activeSources(level) {
+      if (state.mode !== 'auto') return state.mode === level ? ['手动控制'] : [];
+      return Object.values(state.devices).filter(device => device.connected && device.editable && device.level === level).map(device => device.title);
+    }
+
+    function effectiveLevel() {
+      if (state.mode !== 'auto') return state.mode;
+      const active = Object.values(state.devices).filter(device => device.connected && device.editable && device.level !== 'normal');
+      if (!active.length) return 'normal';
+      return active.reduce((best, device) => levelRank[device.level] > levelRank[best] ? device.level : best, 'normal');
+    }
+
+    function renderCurrent() {
+      const level = effectiveLevel();
+      const current = $('#currentCard');
+      current.classList.toggle('warning', level === 'lid');
+      current.classList.toggle('neutral', level === 'normal');
+      $('#currentTitle').textContent = levelLabels[level];
+      $('#currentIcon').textContent = level === 'lid' ? '▱' : (level === 'prevent' ? '◔' : '○');
+      $('#sourceBadge').textContent = state.mode === 'auto' ? '自动规则' : '手动控制';
+      const sources = activeSources(level);
+      if (state.mode !== 'auto') {
+        $('#currentDetail').textContent = '手动选择 · 暂时覆盖设备规则，规则本身不会被修改';
+      } else if (!sources.length) {
+        $('#currentDetail').textContent = '自动跟随设备 · 当前没有规则命中';
+      } else {
+        $('#currentDetail').textContent = `自动跟随设备 · ${sources.join('、')} 的规则生效`;
+      }
+      $('#clearManual').classList.toggle('hidden', state.mode === 'auto');
+    }
+
+    function renderModes() {
+      $('#modeText').textContent = levelLabels[state.mode];
+      $$('.level-button').forEach(button => {
+        const selected = button.dataset.mode === state.mode;
+        button.classList.toggle('selected', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
+      $('#levelCaption').innerHTML = state.mode === 'auto'
+        ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span>自动模式按设备规则选择最高级别；保持唤醒不会阻止合盖睡眠，合盖运行会同时保持唤醒。</span>'
+        : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span>当前为手动控制，设备规则仍会保留；点击“自动跟随”即可恢复自动运行。</span>';
+    }
+
+    function renderDevices() {
+      const list = $('#deviceList');
+      list.innerHTML = '';
+      Object.values(state.devices).forEach(device => {
+        const row = document.createElement('div');
+        row.className = 'device-row';
+        let ruleTitle = '不干预';
+        let ruleClass = '';
+        let ruleSub = device.connected ? '点击设置插入规则' : '未连接 · 已保存规则';
+        if (!device.editable) { ruleTitle = '充电中'; ruleClass = 'input'; ruleSub = device.power; }
+        else if (device.level === 'prevent') { ruleTitle = '保持唤醒'; ruleClass = 'prevent'; }
+        else if (device.level === 'lid') { ruleTitle = '合盖运行'; ruleClass = 'lid'; }
+        else if (!device.connected) { ruleSub = '未连接 · 未设置规则'; }
+        const markClass = !device.editable ? 'input' : (device.connected && device.level === 'lid' ? 'lid' : (device.connected && device.level === 'prevent' ? 'active' : ''));
+        row.innerHTML = `<div class="device-mark ${markClass}">${device.mark}</div><div class="device-copy"><div class="device-name">${device.port} <span>— ${device.title}</span></div><div class="device-sub">${device.connected ? device.power : '端口未连接'}</div></div><div class="device-rule"><div class="device-rule-title ${ruleClass}">${ruleTitle}</div><div class="device-rule-sub">${ruleSub}</div></div>${device.editable ? '<div class="chevron">›</div>' : ''}`;
+        row.addEventListener('click', () => openDevice(device.id));
+        list.appendChild(row);
+      });
+      const connected = Object.values(state.devices).filter(device => device.connected).length;
+      const rules = Object.values(state.devices).filter(device => device.editable && device.level !== 'normal').length;
+      $('#ruleSummary').textContent = `${rules} 条规则 · ${connected} 个已连接`;
+    }
+
+    function render() { renderCurrent(); renderModes(); renderDevices(); }
+
+    function chooseMode(mode) {
+      if (mode === 'lid') {
+        state.pending = { type: 'mode', mode };
+        $('#confirmModal').classList.remove('hidden');
+        return;
+      }
+      state.mode = mode;
+      render();
+      showToast(mode === 'auto' ? '已恢复自动跟随设备' : `已切换为${levelLabels[mode]}`);
+    }
+
+    function openDevice(id) {
+      const device = state.devices[id];
+      if (!device || !device.editable) { showToast('MagSafe 只显示充电状态，不参与休眠规则'); return; }
+      state.detailID = id;
+      state.draftLevel = device.level;
+      $('#mainView').classList.add('hidden');
+      $('#detailView').classList.remove('hidden');
+      $('#detailKind').textContent = device.connected ? '已连接' : '未连接';
+      $('#heroMark').textContent = device.mark;
+      $('#heroMark').classList.toggle('lid', device.level === 'lid');
+      $('#detailName').textContent = device.title;
+      $('#detailSub').textContent = `${device.port} · ${device.connected ? '已连接' : '未连接'}`;
+      renderDetail();
+    }
+
+    function renderDetail() {
+      $$('.device-level').forEach(button => button.classList.toggle('selected', button.dataset.policy === state.draftLevel));
+      $('#detailRisk').classList.toggle('hidden', state.draftLevel !== 'lid');
+    }
+
+    function closeDevice() {
+      state.detailID = null;
+      $('#detailView').classList.add('hidden');
+      $('#mainView').classList.remove('hidden');
+      render();
+    }
+
+    function saveDevice() {
+      const device = state.devices[state.detailID];
+      if (!device) return;
+      if (state.draftLevel === 'lid' && device.level !== 'lid') {
+        state.pending = { type: 'device', id: device.id, level: state.draftLevel };
+        $('#confirmModal').classList.remove('hidden');
+        return;
+      }
+      device.level = state.draftLevel;
+      showToast(`已保存「${device.title}」的运行规则`);
+      closeDevice();
+    }
+
+    function confirmPending() {
+      const action = state.pending;
+      state.pending = null;
+      $('#confirmModal').classList.add('hidden');
+      if (!action) return;
+      if (action.type === 'mode') {
+        state.mode = action.mode;
+        render();
+        showToast('已开启合盖运行（预览）');
+      } else {
+        state.devices[action.id].level = action.level;
+        showToast(`已保存「${state.devices[action.id].title}」的运行规则`);
+        closeDevice();
+      }
+    }
+
+    function cancelPending() { state.pending = null; $('#confirmModal').classList.add('hidden'); }
+
+    $$('.level-button').forEach(button => button.addEventListener('click', () => chooseMode(button.dataset.mode)));
+    $('#clearManual').addEventListener('click', () => { state.mode = 'auto'; render(); showToast('已恢复自动跟随设备'); });
+    $('#backButton').addEventListener('click', closeDevice);
+    $('#detailCancel').addEventListener('click', closeDevice);
+    $$('.device-level').forEach(button => button.addEventListener('click', () => { state.draftLevel = button.dataset.policy; renderDetail(); }));
+    $('#detailSave').addEventListener('click', saveDevice);
+    $('#forgetButton').addEventListener('click', () => { const device = state.devices[state.detailID]; if (!device) return; device.level = 'normal'; showToast(`已清除「${device.title}」的运行规则`); closeDevice(); });
+    $('#cancelConfirm').addEventListener('click', cancelPending);
+    $('#acceptConfirm').addEventListener('click', confirmPending);
+    $('#confirmModal').addEventListener('click', event => { if (event.target.id === 'confirmModal') cancelPending(); });
+    $('#screenButton').addEventListener('click', () => showToast('预览：将立即关闭屏幕'));
+    $('#refreshButton').addEventListener('click', () => showToast('状态已刷新'));
+    $('#settingsButton').addEventListener('click', () => showToast('预览：打开设置'));
+    $('#quitButton').addEventListener('click', () => showToast('预览模式不会退出应用'));
+    $('#insertPort1').addEventListener('click', () => { state.devices.port1.connected = true; render(); showToast('Port1 已插入：合盖运行级别生效'); });
+    $('#removeF50').addEventListener('click', () => { state.devices.f50.connected = false; render(); showToast('F50 已拔出：自动级别重新计算'); });
+    $('#resetDemo').addEventListener('click', () => { state.mode = 'auto'; state.devices = clone(initialDevices); closeDevice(); showToast('已重置演示状态'); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { if (!$('#confirmModal').classList.contains('hidden')) cancelPending(); else if (!$('#detailView').classList.contains('hidden')) closeDevice(); } });
+
+    render();
+  </script>
+</body>
+</html>

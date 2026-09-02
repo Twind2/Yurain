@@ -6,7 +6,7 @@
 
 Yurain 是一款轻量的 macOS 菜单栏工具，用来查看 USB‑C 与 MagSafe 端口状态、读取系统公开的线缆能力，并按设备偏好阻止 Mac 因空闲而自动睡眠。
 
-> 当前版本：1.0.8 · 支持 macOS 13 及以上 · Apple Silicon
+> 当前版本：1.0.9 · 支持 macOS 13 及以上 · Apple Silicon
 
 <p align="center">
   <a href="https://github.com/Twind2/Yurain/stargazers"><img src="https://img.shields.io/github/stars/Twind2/Yurain?style=flat-square&logo=github" alt="GitHub Stars"></a>
@@ -71,23 +71,34 @@ git clone https://github.com/Twind2/Yurain.git
 cd Yurain
 ```
 
-正式构建需要设置签名身份：
+正式构建需要设置 Developer ID Application 签名身份：
 
 ```sh
 YURAIN_CODESIGN_IDENTITY="Developer ID Application: ..." ./build.sh
 ```
 
-本机临时测试可以明确启用 ad-hoc 构建（默认不会启用电源辅助程序）：
+正式发布给其他用户时，还需要使用 Apple 公证并将票据装订到 App。先用 `xcrun notarytool store-credentials` 保存公证凭据，再执行：
+
+```sh
+YURAIN_CODESIGN_IDENTITY="Developer ID Application: ..." \
+YURAIN_NOTARY_PROFILE="你的公证凭据名称" ./release.sh
+```
+
+`release.sh` 会构建、签名、上传公证、装订票据并生成 `dist/releases/Yurain-版本号.zip`。用户首次开启合盖继续运行时，仍需在系统设置中批准 Yurain 电源辅助程序。
+
+本机测试或无 Developer ID 时，也可以生成带电源辅助程序的 ad-hoc 包；该包没有公证。接收者需要先解压并将 App 移入“应用程序”，右键选择“打开”；首次开启合盖运行时，再按提示到系统设置批准电源辅助程序：
 
 ```sh
 YURAIN_ALLOW_ADHOC_BUILD=1 ./build.sh
 ```
 
-如果仅供本人使用、需要测试合盖继续运行，可额外显式启用未认证的 Helper；该包禁止分发：
+也可以直接生成可分享的 ad-hoc ZIP：
 
 ```sh
-YURAIN_ALLOW_ADHOC_BUILD=1 YURAIN_ALLOW_INSECURE_ADHOC_HELPER=1 ./build.sh
+./release.sh
 ```
+
+ad-hoc 包中的 Helper 无法验证 XPC 调用方，只适合知情用户使用，不能当作受信任的正式发布包。若只需要不带 Helper 的本机测试包，可设置 `YURAIN_ALLOW_INSECURE_ADHOC_HELPER=0`。
 
 构建结果位于 `dist/Yurain.app`
 

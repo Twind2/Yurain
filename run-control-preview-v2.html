@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yurain · 运行控制 · 方案 B</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --window: #25262e;
+      --group: #30313a;
+      --group-hover: #383943;
+      --separator: rgba(255,255,255,.105);
+      --text: #f4f4f7;
+      --secondary: #aaaab4;
+      --tertiary: #7d7e8a;
+      --green: #32d583;
+      --blue: #63aefc;
+      --orange: #ffb454;
+      --red: #ff6e73;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 32px 16px;
+      display: grid;
+      place-items: center;
+      color: var(--text);
+      background: #17181e;
+      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    }
+    button { color: inherit; font: inherit; }
+
+    .popover {
+      width: 400px;
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: 18px;
+      background: var(--window);
+      box-shadow: 0 24px 60px rgba(0,0,0,.5), inset 0 1px rgba(255,255,255,.06);
+    }
+    .inner { padding: 17px; }
+
+    .header { display: flex; align-items: center; gap: 10px; }
+    .app-icon {
+      width: 30px;
+      height: 30px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      color: #d7ebff;
+      background: linear-gradient(145deg, #408ee1, #2356a3);
+      box-shadow: inset 0 1px rgba(255,255,255,.25);
+    }
+    .app-icon svg { width: 17px; height: 17px; }
+    .title-wrap { flex: 1; }
+    .app-name { color: var(--secondary); font-size: 11px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -.3px; }
+    .source {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 8px;
+      border: 1px solid rgba(99,174,252,.25);
+      border-radius: 7px;
+      color: #b9d9ff;
+      background: rgba(99,174,252,.1);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    /* A single slim status strip replaces the previous large overview card. */
+    .status-strip {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 17px 0 18px;
+      padding: 10px 11px;
+      border: 1px solid rgba(50,213,131,.23);
+      border-radius: 10px;
+      background: rgba(50,213,131,.075);
+    }
+    .status-light {
+      width: 9px;
+      height: 9px;
+      flex: 0 0 9px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 0 4px rgba(50,213,131,.12);
+    }
+    .status-copy { flex: 1; min-width: 0; }
+    .status-title { font-weight: 650; }
+    .status-detail { margin-top: 1px; color: var(--secondary); font-size: 11px; }
+    .refresh {
+      width: 25px;
+      height: 25px;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      border: 0;
+      border-radius: 6px;
+      color: var(--secondary);
+      background: transparent;
+      cursor: pointer;
+      font-size: 17px;
+    }
+    .refresh:hover { color: var(--text); background: rgba(255,255,255,.1); }
+
+    .label-row { display: flex; align-items: baseline; justify-content: space-between; margin: 0 2px 7px; }
+    .label-row h2 { margin: 0; font-size: 13px; }
+    .label-row span { color: var(--tertiary); font-size: 11px; }
+
+    .group {
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,.065);
+      border-radius: 11px;
+      background: var(--group);
+    }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      min-height: 65px;
+      gap: 10px;
+      padding: 11px 12px;
+    }
+    .setting-row + .setting-row { border-top: 1px solid var(--separator); }
+    .setting-icon {
+      width: 29px;
+      height: 29px;
+      flex: 0 0 29px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      color: var(--secondary);
+      background: rgba(255,255,255,.075);
+    }
+    .setting-icon.green { color: var(--green); background: rgba(50,213,131,.12); }
+    .setting-icon.orange { color: var(--orange); background: rgba(255,180,84,.12); }
+    .setting-copy { min-width: 0; flex: 1; }
+    .setting-name { font-weight: 600; }
+    .setting-description { margin-top: 2px; color: var(--secondary); font-size: 11px; line-height: 1.35; }
+    .setting-side { display: flex; align-items: center; gap: 8px; margin-left: 5px; }
+    .setting-state { color: var(--tertiary); font-size: 11px; white-space: nowrap; }
+    .setting-state.on { color: var(--green); }
+    .setting-state.warn { color: var(--orange); }
+
+    .switch {
+      position: relative;
+      width: 36px;
+      height: 21px;
+      flex: 0 0 36px;
+      padding: 0;
+      border: 0;
+      border-radius: 12px;
+      background: #5c5d66;
+      cursor: pointer;
+      transition: background .18s;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(0,0,0,.35);
+      transition: transform .18s;
+    }
+    .switch[aria-checked="true"] { background: var(--green); }
+    .switch[aria-checked="true"]::after { transform: translateX(15px); }
+    .switch.warning[aria-checked="true"] { background: var(--orange); }
+    .switch:focus-visible, button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+    .risk-note {
+      display: none;
+      align-items: flex-start;
+      gap: 7px;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      color: #ffd99d;
+      background: rgba(255,180,84,.1);
+      font-size: 11px;
+    }
+    .risk-note.show { display: flex; }
+    .risk-note svg { flex: 0 0 auto; margin-top: 1px; }
+
+    .device-section { margin-top: 18px; }
+    .device-row {
+      display: flex;
+      align-items: center;
+      min-height: 51px;
+      gap: 9px;
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    .device-row + .device-row { border-top: 1px solid var(--separator); }
+    .device-mark {
+      width: 27px;
+      height: 27px;
+      display: grid;
+      place-items: center;
+      border-radius: 7px;
+      color: var(--secondary);
+      background: rgba(255,255,255,.07);
+      font-size: 16px;
+    }
+    .device-mark.input { color: var(--blue); background: rgba(99,174,252,.1); }
+    .device-mark.online { color: var(--green); background: rgba(50,213,131,.1); }
+    .device-copy { min-width: 0; flex: 1; }
+    .device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+    .device-name span { color: var(--secondary); font-weight: 400; }
+    .device-subtitle { margin-top: 1px; color: var(--secondary); font-size: 10px; }
+    .device-value { text-align: right; white-space: nowrap; }
+    .device-power { font-weight: 600; }
+    .device-role { margin-top: 1px; color: var(--secondary); font-size: 10px; }
+    .chevron { margin-left: 2px; color: var(--tertiary); font-size: 17px; }
+    .rules { display: flex; gap: 4px; margin-top: 3px; }
+    .rule { padding: 1px 4px; border-radius: 4px; color: var(--tertiary); background: rgba(255,255,255,.07); font-size: 9px; }
+    .rule.on { color: var(--green); background: rgba(50,213,131,.11); }
+
+    .quick-section { margin-top: 18px; }
+    .quick-actions { display: flex; gap: 8px; }
+    .quick-button {
+      min-height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 11px;
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 8px;
+      background: rgba(255,255,255,.075);
+      cursor: pointer;
+    }
+    .quick-button:hover { background: rgba(255,255,255,.14); }
+    .quick-button.primary { flex: 1; color: #e5f1ff; border-color: rgba(99,174,252,.38); background: rgba(99,174,252,.14); }
+    .quick-button.primary:hover { background: rgba(99,174,252,.22); }
+    .quick-button.secondary { width: 76px; }
+
+    .footer { display: flex; justify-content: space-between; margin-top: 13px; color: var(--tertiary); font-size: 10px; }
+    .footer button { padding: 0; border: 0; color: inherit; background: transparent; cursor: pointer; }
+    .footer button:hover { color: var(--secondary); }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 22px;
+      padding: 8px 12px;
+      border: 1px solid rgba(255,255,255,.13);
+      border-radius: 8px;
+      opacity: 0;
+      transform: translate(-50%, 8px);
+      color: var(--text);
+      background: rgba(42,43,52,.97);
+      box-shadow: 0 8px 24px rgba(0,0,0,.35);
+      pointer-events: none;
+      transition: opacity .18s, transform .18s;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    @media (max-width: 430px) {
+      body { padding: 0; place-items: start center; }
+      .popover { width: 100%; min-height: 100vh; border: 0; border-radius: 0; }
+      .setting-state { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="popover" aria-label="Yurain 运行控制预览，方案 B">
+    <div class="inner">
+      <header class="header">
+        <div class="app-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2 5 13h6l-.5 9L19 10h-6z"/></svg>
+        </div>
+        <div class="title-wrap">
+          <div class="app-name">Yurain</div>
+          <h1>运行控制</h1>
+        </div>
+        <div class="source"><span>⚡</span> 已接电 · 65 W</div>
+      </header>
+
+      <section class="status-strip" id="statusStrip">
+        <div class="status-light"></div>
+        <div class="status-copy">
+          <div class="status-title" id="statusTitle">系统运行正常</div>
+          <div class="status-detail" id="statusDetail">防止自动睡眠已开启 · 合盖仍会正常睡眠</div>
+        </div>
+        <button class="refresh" id="refreshButton" title="刷新状态" aria-label="刷新状态">↻</button>
+      </section>
+
+      <section>
+        <div class="label-row">
+          <h2>运行策略</h2>
+          <span>当前会话</span>
+        </div>
+        <div class="group">
+          <div class="setting-row">
+            <div class="setting-icon green" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7v5l3 2"/></svg>
+            </div>
+            <div class="setting-copy">
+              <div class="setting-name">防止自动睡眠</div>
+              <div class="setting-description">闲置时保持唤醒，合盖后仍会正常睡眠</div>
+            </div>
+            <div class="setting-side">
+              <span class="setting-state on" id="guardState">已开启</span>
+              <button class="switch" id="guardSwitch" role="switch" aria-checked="true" aria-label="防止自动睡眠"></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-icon orange" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="11" rx="1"/><path d="M2 19h20M9 19h6"/></svg>
+            </div>
+            <div class="setting-copy">
+              <div class="setting-name">合盖继续运行</div>
+              <div class="setting-description">合盖后关闭屏幕，Mac 与后台任务继续运行</div>
+            </div>
+            <div class="setting-side">
+              <span class="setting-state" id="lidState">已关闭</span>
+              <button class="switch warning" id="lidSwitch" role="switch" aria-checked="false" aria-label="合盖继续运行"></button>
+            </div>
+          </div>
+        </div>
+        <div class="risk-note" id="riskNote">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.8 20h18.4z"/><path d="M12 9v5M12 17h.01"/></svg>
+          <span>合盖继续运行会停用所有系统睡眠。开启时请勿将 Mac 放入包内，以免持续发热和耗电。</span>
+        </div>
+      </section>
+
+      <section class="device-section">
+        <div class="label-row">
+          <h2>设备与端口</h2>
+          <span>2 / 3 已连接</span>
+        </div>
+        <div class="group">
+          <div class="device-row" data-message="打开 Port2 的线缆详情">
+            <div class="device-mark online" aria-hidden="true">⎋</div>
+            <div class="device-copy">
+              <div class="device-name">Port2 (USB-C) <span>— F50</span></div>
+              <div class="rules"><span class="rule on">✓ 保活</span><span class="rule">合盖规则</span></div>
+            </div>
+            <div class="device-value"><div class="device-power">1.41 W</div><div class="device-role">Mac 输出</div></div>
+            <div class="chevron">›</div>
+          </div>
+          <div class="device-row" data-message="打开 MagSafe 的充电详情">
+            <div class="device-mark input" aria-hidden="true">⚡</div>
+            <div class="device-copy">
+              <div class="device-name">MagSafe <span>— 充电中</span></div>
+              <div class="device-subtitle">19.76 V · 0.65 A</div>
+            </div>
+            <div class="device-value"><div class="device-power">12.9 W</div><div class="device-role">当前输入</div></div>
+            <div class="chevron">›</div>
+          </div>
+          <div class="device-row" data-message="Port1 当前未连接">
+            <div class="device-mark" aria-hidden="true">◌</div>
+            <div class="device-copy"><div class="device-name">Port1 (USB-C)</div></div>
+            <div class="device-value"><div class="device-role">未连接</div></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="quick-section">
+        <div class="label-row"><h2>快捷操作</h2></div>
+        <div class="quick-actions">
+          <button class="quick-button primary" id="sleepButton">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h16v8H4z"/><path d="M7 19h10M9 16v3M15 16v3"/></svg>
+            立即关闭屏幕
+          </button>
+          <button class="quick-button secondary" id="settingsButton">设置…</button>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <button id="lastUpdate">刚刚更新</button>
+        <button id="quitButton">退出 Yurain</button>
+      </footer>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    const guardSwitch = document.getElementById('guardSwitch');
+    const lidSwitch = document.getElementById('lidSwitch');
+    const guardState = document.getElementById('guardState');
+    const lidState = document.getElementById('lidState');
+    const statusTitle = document.getElementById('statusTitle');
+    const statusDetail = document.getElementById('statusDetail');
+    const statusStrip = document.getElementById('statusStrip');
+    const riskNote = document.getElementById('riskNote');
+    const toast = document.getElementById('toast');
+    let toastTimer;
+
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+    }
+
+    function isOn(control) { return control.getAttribute('aria-checked') === 'true'; }
+
+    function updateStatus() {
+      const guardOn = isOn(guardSwitch);
+      const lidOn = isOn(lidSwitch);
+      if (lidOn) {
+        statusTitle.textContent = '合盖运行中';
+        statusDetail.textContent = '系统睡眠已停用 · 屏幕将在合盖时关闭';
+        statusStrip.style.borderColor = 'rgba(255,180,84,.3)';
+        statusStrip.style.background = 'rgba(255,180,84,.085)';
+        statusStrip.querySelector('.status-light').style.background = 'var(--orange)';
+        statusStrip.querySelector('.status-light').style.boxShadow = '0 0 0 4px rgba(255,180,84,.12)';
+      } else if (guardOn) {
+        statusTitle.textContent = '系统运行正常';
+        statusDetail.textContent = '防止自动睡眠已开启 · 合盖仍会正常睡眠';
+        statusStrip.style.borderColor = 'rgba(50,213,131,.23)';
+        statusStrip.style.background = 'rgba(50,213,131,.075)';
+        statusStrip.querySelector('.status-light').style.background = 'var(--green)';
+        statusStrip.querySelector('.status-light').style.boxShadow = '0 0 0 4px rgba(50,213,131,.12)';
+      } else {
+        statusTitle.textContent = '系统将正常睡眠';
+        statusDetail.textContent = '当前没有运行控制策略';
+        statusStrip.style.borderColor = 'rgba(255,255,255,.12)';
+        statusStrip.style.background = 'rgba(255,255,255,.045)';
+        statusStrip.querySelector('.status-light').style.background = 'var(--tertiary)';
+        statusStrip.querySelector('.status-light').style.boxShadow = '0 0 0 4px rgba(125,126,138,.12)';
+      }
+      riskNote.classList.toggle('show', lidOn);
+    }
+
+    function toggleGuard() {
+      const next = !isOn(guardSwitch);
+      guardSwitch.setAttribute('aria-checked', String(next));
+      guardState.textContent = next ? '已开启' : '已关闭';
+      guardState.classList.toggle('on', next);
+      showToast(next ? '已开启防止自动睡眠' : '已关闭防止自动睡眠');
+      updateStatus();
+    }
+
+    function toggleLid() {
+      const next = !isOn(lidSwitch);
+      lidSwitch.setAttribute('aria-checked', String(next));
+      lidState.textContent = next ? '已开启' : '已关闭';
+      lidState.classList.toggle('warn', next);
+      showToast(next ? '预览：已开启合盖继续运行' : '已关闭合盖继续运行');
+      updateStatus();
+    }
+
+    guardSwitch.addEventListener('click', toggleGuard);
+    lidSwitch.addEventListener('click', toggleLid);
+    guardSwitch.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleGuard(); } });
+    lidSwitch.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleLid(); } });
+    document.getElementById('refreshButton').addEventListener('click', () => showToast('状态已刷新'));
+    document.getElementById('sleepButton').addEventListener('click', () => showToast('预览：将立即关闭屏幕'));
+    document.getElementById('settingsButton').addEventListener('click', () => showToast('预览：打开设置'));
+    document.getElementById('lastUpdate').addEventListener('click', () => showToast('上次刷新：刚刚'));
+    document.getElementById('quitButton').addEventListener('click', () => showToast('预览模式不会退出应用'));
+    document.querySelectorAll('.device-row').forEach(row => row.addEventListener('click', () => showToast(row.dataset.message)));
+  </script>
+</body>
+</html>

@@ -70,6 +70,18 @@ enum LidContinuationState: Equatable {
     }
 }
 
+struct LidContinuationSession: Identifiable, Codable, Equatable {
+    let id: UUID
+    let startedAt: Date
+    var endedAt: Date?
+    let source: String
+    var endReason: String?
+
+    var duration: TimeInterval {
+        max(0, (endedAt ?? Date()).timeIntervalSince(startedAt))
+    }
+}
+
 @MainActor
 final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published var ports: [PortSnapshot] = []
@@ -78,7 +90,9 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     @Published var automaticGuardActive = false
     @Published var manualPreventLidSleep = false
     @Published var automaticPreventLidSleep = false
-    @Published var lidContinuationState: LidContinuationState = .checking
+    @Published var lidContinuationState: LidContinuationState = .checking {
+        didSet { recordLidStateTransition(from: oldValue, to: lidContinuationState) }
+    }
     @Published var powerHelperAccess: PowerHelperAccess = .notRegistered
     @Published private(set) var onAC = true
     private var batteryPercentage: Int?
@@ -87,8 +101,11 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     @Published var guardPauseReason: String?
     @Published var lastActionError: String?
     @Published var updateState: UpdateState = .idle
+    @Published private(set) var lidSessions: [LidContinuationSession] = []
 
     private let defaults = UserDefaults.standard
+    private let lidSessionsKey = "lidContinuationSessions"
+    private var activeLidSessionID: UUID?
     private let sleepGuard = PPKSleepGuard()
     private let powerHelper = PowerHelperClient()
     private var timer: Timer?
@@ -237,6 +254,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
         defaults.removeObject(forKey: "targetIdentity")
         manualGlobalGuard = defaults.bool(forKey: "manualGlobalGuard")
+        loadLidSessions()
         // The real state is owned by pmset, never by UserDefaults. Do not
         // restore the earlier assertion-based switch after an app update.
         defaults.removeObject(forKey: "preventLidSleep")
@@ -283,6 +301,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         powerHelperApprovalTimer?.invalidate()
         powerHelperApprovalTimer = nil
         try? sleepGuard.setActive(false)
+        finishLidSession(reason: "应用退出")
         updateCheckTask?.cancel()
         powerHelper.disconnect()
     }
@@ -374,11 +393,18 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     private func applyLidState(_ closed: Bool?) {
         guard let closed else { return }
+        let wasClosed = lastLidClosed == true
         let shouldSleepDisplay = lidContinuationRequested && lidContinuationState == .on
-        let justClosed = closed && lastLidClosed == false
+        let justClosed = closed && !wasClosed
         let becameArmedWhileClosed = closed && shouldSleepDisplay && !lidDisplaySleepArmed
         lastLidClosed = closed
         lidDisplaySleepArmed = shouldSleepDisplay
+
+        if closed && lidContinuationState.active {
+            beginLidSessionIfNeeded()
+        } else if wasClosed && !closed {
+            finishLidSession(reason: "已开盖")
+        }
         if shouldSleepDisplay && (justClosed || becameArmedWhileClosed) {
             displaySleep()
         }
@@ -712,7 +738,7 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         controller.sizingOptions = []
         let window = NSWindow(contentViewController: controller)
         window.title = "Yurain 设置"; window.styleMask = [.titled, .closable]
-        let fixedSize = NSSize(width: 460, height: 580)
+        let fixedSize = NSSize(width: 460, height: 680)
         window.contentMinSize = fixedSize; window.contentMaxSize = fixedSize
         window.setContentSize(fixedSize); window.center(); window.isReleasedWhenClosed = false
         settingsWindow = window; window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -863,6 +889,89 @@ final class AppModel: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     func clearActionError() { lastActionError = nil }
 
+    var hasActiveLidSession: Bool { activeLidSessionID != nil }
+
+    func clearLidSessions() {
+        guard activeLidSessionID == nil else { return }
+        lidSessions.removeAll()
+        persistLidSessions()
+    }
+
+    private func loadLidSessions() {
+        guard let data = defaults.data(forKey: lidSessionsKey),
+              var saved = try? JSONDecoder().decode([LidContinuationSession].self, from: data) else { return }
+        var recoveredInterruptedSession = false
+        let now = Date()
+        for index in saved.indices where saved[index].endedAt == nil {
+            saved[index].endedAt = now
+            saved[index].endReason = "上次会话未正常结束"
+            recoveredInterruptedSession = true
+        }
+        lidSessions = Array(saved.prefix(50))
+        if recoveredInterruptedSession { persistLidSessions() }
+    }
+
+    private func persistLidSessions() {
+        guard let data = try? JSONEncoder().encode(lidSessions) else { return }
+        defaults.set(data, forKey: lidSessionsKey)
+    }
+
+    private func recordLidStateTransition(from oldState: LidContinuationState,
+                                          to newState: LidContinuationState) {
+        guard oldState != newState else { return }
+        if !oldState.active && newState.active {
+            if lastLidClosed == true { beginLidSessionIfNeeded() }
+        } else if oldState.active && !newState.active {
+            finishLidSession(reason: lidSessionEndReason(for: newState))
+        }
+    }
+
+    private func lidSessionSource() -> String {
+        var parts: [String] = []
+        if manualPreventLidSleep { parts.append("手动开启") }
+        if automaticPreventLidSleep {
+            let names = ports.filter { $0.connected && $0.deviceLive && $0.lidGuarded }
+                .map { $0.deviceName.isEmpty ? "设备规则" : $0.deviceName }
+            parts.append(names.isEmpty ? "设备规则" : "设备规则：\(names.joined(separator: "、"))")
+        }
+        if parts.isEmpty { return "其他工具或系统设置" }
+        return parts.joined(separator: " + ")
+    }
+
+    private func beginLidSessionIfNeeded() {
+        guard activeLidSessionID == nil, lidContinuationState.active else { return }
+        let record = LidContinuationSession(id: UUID(), startedAt: Date(), endedAt: nil,
+                                            source: lidSessionSource(), endReason: nil)
+        activeLidSessionID = record.id
+        lidSessions.insert(record, at: 0)
+        if lidSessions.count > 50 { lidSessions.removeLast() }
+        persistLidSessions()
+    }
+
+    private func finishLidSession(reason: String) {
+        guard let id = activeLidSessionID,
+              let index = lidSessions.firstIndex(where: { $0.id == id }) else {
+            activeLidSessionID = nil
+            return
+        }
+        lidSessions[index].endedAt = Date()
+        lidSessions[index].endReason = reason
+        activeLidSessionID = nil
+        persistLidSessions()
+    }
+
+    private func lidSessionEndReason(for state: LidContinuationState) -> String {
+        switch state {
+        case .off: return lastLidClosed == true ? "运行条件结束" : "已关闭"
+        case .paused(let reason): return "安全策略暂停：\(reason)"
+        case .awaitingApproval: return "等待授权"
+        case .failed(let error): return "失败：\(error)"
+        case .checking: return "状态检查中断"
+        case .enabling: return "重新应用策略"
+        case .on, .external: return "状态变化"
+        }
+    }
+
 }
 
 struct PortCard: View {
@@ -870,7 +979,12 @@ struct PortCard: View {
     @ObservedObject var model: AppModel
     let showCable: () -> Void
     var displayTitle: String {
-        if port.kind == "magsafe" { return port.deviceName.isEmpty ? "MagSafe" : "MagSafe - \(port.deviceName)" }
+        if port.kind == "magsafe" {
+            let device = port.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedDevice = device.components(separatedBy: .whitespacesAndNewlines).joined().lowercased()
+            if normalizedDevice == "pdcharger" || normalizedDevice == "pdchanger" { return "MagSafe - 充电中" }
+            return device.isEmpty ? "MagSafe" : "MagSafe - \(device)"
+        }
         let device = port.deviceName.isEmpty ? "" : " - \(port.deviceName)"
         return "Port\(port.number) (USB‑C)\(device)"
     }
@@ -1244,64 +1358,132 @@ struct MenuPanel: View {
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
-    private func boolBinding(_ get: @escaping () -> Bool, _ set: @escaping (Bool) -> Void) -> Binding<Bool> { Binding(get: get, set: set) }
+
+    private func boolBinding(_ get: @escaping () -> Bool,
+                             _ set: @escaping (Bool) -> Void) -> Binding<Bool> {
+        Binding(get: get, set: set)
+    }
+
+    private func durationText(_ duration: TimeInterval) -> String {
+        let seconds = max(0, Int(duration))
+        if seconds < 60 { return "不到 1 分钟" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes) 分钟" }
+        let hours = minutes / 60
+        let remainingMinutes = minutes % 60
+        return remainingMinutes == 0 ? "\(hours) 小时" : "\(hours) 小时 \(remainingMinutes) 分钟"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            GroupBox("运行条件") {
-                VStack(alignment: .leading, spacing: 10) {
-                Toggle("仅接通电源时允许防睡眠功能", isOn: boolBinding({ model.acOnly }, { model.acOnly = $0 }))
-                Toggle("电量 ≤ 20% 时恢复正常睡眠", isOn: boolBinding({ model.batteryFloor }, { model.batteryFloor = $0 }))
-                Text("同时作用于“防止自动睡眠”和“合盖继续运行”。").font(.caption).foregroundStyle(.secondary)
-                }.padding(6)
-            }
-            GroupBox("合盖后继续运行") {
-                VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.lidContinuationState.text)
-                        Text("电源辅助程序：\(model.powerHelperAccess.description)").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if model.powerHelperAccess == .enabled {
-                        Button(model.lidContinuationState.active || model.lidContinuationRequested ? "关闭" : "开启") { model.toggleLidContinuation() }
-                    } else {
-                        Button("授权…") { model.requestPowerHelperAuthorization() }
-                    }
-                    Button("刷新") { model.refreshLidContinuationState() }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GroupBox("运行条件") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("仅接通电源时允许防睡眠功能", isOn: boolBinding({ model.acOnly }, { model.acOnly = $0 }))
+                        Toggle("电量 ≤ 20% 时恢复正常睡眠", isOn: boolBinding({ model.batteryFloor }, { model.batteryFloor = $0 }))
+                        Text("同时作用于“防止自动睡眠”和“合盖继续运行”。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(6)
                 }
-                Text(model.lidContinuationState.detail).font(.caption).foregroundStyle(.secondary)
-                Text("合盖后屏幕会关闭，但 Mac 和后台任务继续运行。此功能会停用所有系统睡眠；不要在开启时将 Mac 放入包内，以免持续发热。").font(.caption).foregroundStyle(.orange)
-                Text("设备旁的“插入时合盖不休眠”只保存自动规则，不代表当前系统状态。").font(.caption).foregroundStyle(.secondary)
-                }.padding(6)
-            }
-            GroupBox("应用") {
-                VStack(alignment: .leading, spacing: 10) {
-                Toggle("开机自动启动", isOn: Binding(get: { model.launchAtLogin }, set: { _ in model.toggleLaunchAtLogin() }))
-                HStack {
-                    Text("插拔通知：\(model.notificationStatus)").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("测试") { model.sendTestNotification() }
-                    if model.notificationStatus != "已开启" { Button("系统设置…") { model.openNotificationSettings() } }
+                GroupBox("合盖后继续运行") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.lidContinuationState.text)
+                                Text("电源辅助程序：\(model.powerHelperAccess.description)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if model.powerHelperAccess == .enabled {
+                                Button(model.lidContinuationState.active || model.lidContinuationRequested ? "关闭" : "开启") {
+                                    model.toggleLidContinuation()
+                                }
+                            } else {
+                                Button("授权…") { model.requestPowerHelperAuthorization() }
+                            }
+                            Button("刷新") { model.refreshLidContinuationState() }
+                        }
+                        Text(model.lidContinuationState.detail)
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("合盖后屏幕会关闭，但 Mac 和后台任务继续运行。此功能会停用所有系统睡眠；不要在开启时将 Mac 放入包内，以免持续发热。")
+                            .font(.caption).foregroundStyle(.orange)
+                        Text("设备旁的“插入时合盖不休眠”只保存自动规则，不代表当前系统状态。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(6)
                 }
-                }.padding(6)
+                GroupBox("合盖运行记录") {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Text("记录实际合盖期间的运行时段")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("清除记录") { model.clearLidSessions() }
+                                .disabled(model.lidSessions.isEmpty || model.hasActiveLidSession)
+                        }
+                        if model.lidSessions.isEmpty {
+                            Text("暂无记录。启用合盖继续运行并合上屏幕后，会自动记录。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(model.lidSessions.prefix(8)) { session in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: session.endedAt == nil ? "circle.fill" : "clock")
+                                        .font(.caption).foregroundStyle(session.endedAt == nil ? .green : .secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                            .font(.caption)
+                                        Text(session.source)
+                                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text(session.endedAt == nil ? "进行中" : durationText(session.duration))
+                                            .font(.caption).fontWeight(.medium)
+                                        if let endReason = session.endReason {
+                                            Text(endReason).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        Text("记录仅保存在本机；如果应用异常退出，下次启动会将未结束记录标记为中断。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }.padding(6)
+                }
+                GroupBox("应用") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("开机自动启动", isOn: Binding(get: { model.launchAtLogin }, set: { _ in model.toggleLaunchAtLogin() }))
+                        HStack {
+                            Text("插拔通知：\(model.notificationStatus)")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("测试") { model.sendTestNotification() }
+                            if model.notificationStatus != "已开启" {
+                                Button("系统设置…") { model.openNotificationSettings() }
+                            }
+                        }
+                    }.padding(6)
+                }
+                GroupBox("软件更新") {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("当前版本：\(model.currentAppVersion)").font(.subheadline)
+                            Text(model.updateState.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if model.updateState.hasUpdate {
+                            Button("下载更新") { model.openUpdatePage() }
+                        }
+                        Button(model.updateState.isChecking ? "检查中…" : "检查更新") {
+                            model.checkForUpdates(force: true)
+                        }.disabled(model.updateState.isChecking)
+                    }.padding(6)
+                }
             }
-            GroupBox("软件更新") {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("当前版本：\(model.currentAppVersion)").font(.subheadline)
-                        Text(model.updateState.detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if model.updateState.hasUpdate {
-                        Button("下载更新") { model.openUpdatePage() }
-                    }
-                    Button(model.updateState.isChecking ? "检查中…" : "检查更新") {
-                        model.checkForUpdates(force: true)
-                    }.disabled(model.updateState.isChecking)
-                }.padding(6)
-            }
-            Spacer(minLength: 0)
-        }.padding(20).frame(width: 460, height: 580, alignment: .topLeading)
+            .padding(20)
+            .frame(width: 460, alignment: .topLeading)
+        }
+        .frame(width: 460, height: 680)
     }
 }
 

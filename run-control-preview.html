@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yurain · 运行控制预览</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --panel: rgba(35, 38, 49, .96);
+      --panel-soft: rgba(255, 255, 255, .055);
+      --panel-hover: rgba(255, 255, 255, .09);
+      --line: rgba(255, 255, 255, .12);
+      --text: #f5f6fb;
+      --muted: #a7aab7;
+      --subtle: #777b8b;
+      --green: #32d583;
+      --blue: #5ca9ff;
+      --orange: #ffb454;
+      --red: #ff6b6b;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 32px 16px;
+      color: var(--text);
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(70, 97, 145, .34), transparent 44%),
+        linear-gradient(145deg, #171a24 0%, #202431 52%, #171922 100%);
+    }
+
+    button { font: inherit; color: inherit; }
+
+    .popover {
+      width: 460px;
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,.18);
+      border-radius: 22px;
+      background: var(--panel);
+      box-shadow: 0 26px 70px rgba(0,0,0,.48), inset 0 1px rgba(255,255,255,.08);
+      backdrop-filter: blur(24px);
+    }
+
+    .content { padding: 18px; }
+
+    .topbar, .section-heading, .control-title, .port-heading,
+    .metric-row, .quick-actions, .footer-row {
+      display: flex;
+      align-items: center;
+    }
+
+    .topbar { justify-content: space-between; margin-bottom: 14px; }
+    h1 { margin: 0; font-size: 23px; letter-spacing: -.4px; }
+    h2 { margin: 0; font-size: 16px; letter-spacing: -.1px; }
+    h3 { margin: 0; font-size: 14px; }
+    p { margin: 0; }
+
+    .power-source {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .power-source svg { color: var(--blue); }
+
+    .overview {
+      padding: 14px;
+      margin-bottom: 16px;
+      border: 1px solid rgba(92,169,255,.27);
+      border-radius: 15px;
+      background: linear-gradient(135deg, rgba(92,169,255,.13), rgba(255,255,255,.045));
+    }
+    .overview-head { justify-content: space-between; margin-bottom: 12px; }
+    .eyebrow { color: var(--muted); font-size: 12px; }
+    .overall-status { display: inline-flex; align-items: center; gap: 7px; color: var(--green); font-weight: 650; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 15%, transparent); }
+
+    .summary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .summary-item { padding: 9px 10px; border-radius: 10px; background: rgba(0,0,0,.14); }
+    .summary-label { color: var(--muted); font-size: 11px; }
+    .summary-value { margin-top: 2px; font-weight: 600; }
+
+    .section-heading { justify-content: space-between; margin: 0 0 9px; }
+    .section-heading h2 { font-size: 15px; }
+    .section-note { color: var(--subtle); font-size: 11px; }
+
+    .controls { display: grid; gap: 9px; }
+    .control {
+      padding: 13px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--panel-soft);
+      transition: border-color .2s, background .2s, transform .2s;
+    }
+    .control:hover { background: var(--panel-hover); }
+    .control.active { border-color: rgba(50,213,131,.46); background: linear-gradient(120deg, rgba(50,213,131,.13), rgba(255,255,255,.045)); }
+    .control.warning { border-color: rgba(255,180,84,.34); }
+    .control.active.warning { background: linear-gradient(120deg, rgba(255,180,84,.13), rgba(255,255,255,.045)); }
+    .control-title { gap: 10px; }
+    .control-icon {
+      width: 30px;
+      height: 30px;
+      flex: 0 0 30px;
+      display: grid;
+      place-items: center;
+      border-radius: 9px;
+      color: var(--muted);
+      background: rgba(255,255,255,.08);
+    }
+    .control.active .control-icon { color: var(--green); background: rgba(50,213,131,.14); }
+    .control.warning.active .control-icon { color: var(--orange); background: rgba(255,180,84,.15); }
+    .control-copy { min-width: 0; flex: 1; }
+    .control-name { font-weight: 650; }
+    .control-description { margin-top: 2px; color: var(--muted); font-size: 11px; }
+    .control-side { display: flex; align-items: center; gap: 9px; margin-left: 8px; }
+    .state { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .active .state { color: var(--green); }
+    .warning .state { color: var(--orange); }
+
+    .action-button {
+      min-width: 48px;
+      padding: 5px 10px;
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: 7px;
+      color: var(--text);
+      background: rgba(255,255,255,.09);
+      cursor: pointer;
+      transition: background .15s, border-color .15s;
+    }
+    .action-button:hover { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.27); }
+    .active .action-button { color: #092516; border-color: transparent; background: var(--green); }
+    .warning .action-button { color: #291b08; border-color: transparent; background: var(--orange); }
+
+    .warning-copy {
+      display: none;
+      margin: 11px 0 0 40px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      color: #ffd99f;
+      background: rgba(255,180,84,.1);
+      font-size: 11px;
+    }
+    .control.active .warning-copy { display: block; }
+
+    .quick-section { margin-top: 17px; }
+    .quick-actions { gap: 8px; }
+    .quick-button {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 11px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgba(255,255,255,.075);
+      cursor: pointer;
+    }
+    .quick-button:hover { background: rgba(255,255,255,.14); }
+    .quick-button.primary { color: #dcecff; border-color: rgba(92,169,255,.4); background: rgba(92,169,255,.14); }
+
+    .ports-section { margin-top: 20px; }
+    .port-heading { justify-content: space-between; margin-bottom: 9px; }
+    .port-count { color: var(--muted); font-size: 11px; }
+    .port-list { display: grid; gap: 8px; }
+    .port {
+      padding: 12px 13px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: rgba(255,255,255,.045);
+    }
+    .port.connected.input { border-color: rgba(92,169,255,.4); background: linear-gradient(120deg, rgba(92,169,255,.11), rgba(255,255,255,.035)); }
+    .port.connected.device { border-color: rgba(50,213,131,.4); background: linear-gradient(120deg, rgba(50,213,131,.1), rgba(255,255,255,.035)); }
+    .port-head { display: flex; align-items: center; gap: 9px; }
+    .port-icon { color: var(--muted); }
+    .input .port-icon { color: var(--blue); }
+    .device .port-icon { color: var(--green); }
+    .port-name { flex: 1; min-width: 0; font-weight: 650; }
+    .port-name span { color: var(--muted); font-weight: 450; }
+    .connection-badge { color: var(--muted); font-size: 11px; }
+    .connected .connection-badge { color: var(--green); }
+    .input .connection-badge { color: var(--blue); }
+
+    .metrics { display: flex; gap: 25px; margin: 11px 0 9px 29px; }
+    .metric-value { font-size: 16px; font-weight: 650; letter-spacing: -.2px; }
+    .metric-label { margin-top: 1px; color: var(--muted); font-size: 10px; }
+    .port-meta { margin-left: 29px; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .port-rules { display: flex; gap: 6px; margin: 9px 0 0 29px; }
+    .rule { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 5px; color: var(--muted); background: rgba(255,255,255,.07); font-size: 10px; }
+    .rule.on { color: var(--green); background: rgba(50,213,131,.11); }
+    .rule.pending { color: var(--orange); background: rgba(255,180,84,.11); }
+    .offline { display: flex; align-items: center; gap: 9px; color: var(--muted); }
+    .offline .port-icon { color: var(--subtle); }
+    .offline .connection-badge { color: var(--subtle); }
+
+    .divider { height: 1px; margin: 17px 0 13px; background: var(--line); }
+    .footer-row { justify-content: space-between; }
+    .footer-link { padding: 0; border: 0; color: var(--muted); background: transparent; cursor: pointer; }
+    .footer-link:hover { color: var(--text); }
+    .quit { color: var(--subtle); }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translate(-50%, 12px);
+      padding: 9px 13px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      opacity: 0;
+      color: var(--text);
+      background: rgba(34,37,47,.96);
+      box-shadow: 0 10px 30px rgba(0,0,0,.35);
+      pointer-events: none;
+      transition: opacity .2s, transform .2s;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    @media (max-width: 500px) {
+      body { padding: 0; place-items: start center; }
+      .popover { width: 100%; min-height: 100vh; border: 0; border-radius: 0; }
+      .control-side { gap: 6px; }
+      .control-description { max-width: 185px; }
+      .metrics { gap: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="popover" aria-label="Yurain 运行控制预览">
+    <div class="content">
+      <header class="topbar">
+        <h1>运行控制</h1>
+        <div class="power-source">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 2v4M17 2v4M5 6h14v12a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V6Z"/><path d="M9 10h6M12 10v5"/></svg>
+          已接电 · 65 W
+        </div>
+      </header>
+
+      <section class="overview">
+        <div class="overview-head topbar">
+          <span class="eyebrow">当前运行状态</span>
+          <span class="overall-status" id="overallStatus"><i class="status-dot"></i><span>运行正常</span></span>
+        </div>
+        <div class="summary-grid">
+          <div class="summary-item">
+            <div class="summary-label">防止自动睡眠</div>
+            <div class="summary-value" id="guardSummary">已开启</div>
+          </div>
+          <div class="summary-item">
+            <div class="summary-label">合盖继续运行</div>
+            <div class="summary-value" id="lidSummary">已关闭</div>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="section-heading">
+          <h2>运行模式</h2>
+          <span class="section-note">点击右侧按钮控制</span>
+        </div>
+        <div class="controls">
+          <article class="control active" id="guardControl">
+            <div class="control-title">
+              <div class="control-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7v5l3 2"/><path d="M18 3v4h4"/></svg>
+              </div>
+              <div class="control-copy">
+                <div class="control-name">防止自动睡眠</div>
+                <p class="control-description">避免闲置导致睡眠；合盖仍会正常睡眠</p>
+              </div>
+              <div class="control-side">
+                <span class="state" id="guardState">已开启</span>
+                <button class="action-button" id="guardButton">关闭</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="control warning" id="lidControl">
+            <div class="control-title">
+              <div class="control-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="11" rx="1"/><path d="M2 19h20M9 19h6"/></svg>
+              </div>
+              <div class="control-copy">
+                <div class="control-name">合盖继续运行</div>
+                <p class="control-description">合盖后关闭屏幕，Mac 与后台任务继续运行</p>
+              </div>
+              <div class="control-side">
+                <span class="state" id="lidState">已关闭</span>
+                <button class="action-button" id="lidButton">开启</button>
+              </div>
+            </div>
+            <p class="warning-copy">此功能会停用所有系统睡眠。开启时请勿将 Mac 放入包内，以免持续发热和耗电。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="quick-section">
+        <div class="section-heading">
+          <h2>快捷操作</h2>
+        </div>
+        <div class="quick-actions">
+          <button class="quick-button primary" id="sleepButton">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h16v8H4z"/><path d="M7 19h10M9 16v3M15 16v3"/></svg>
+            立即关闭屏幕
+          </button>
+          <button class="quick-button" id="settingsButton">设置…</button>
+        </div>
+      </section>
+
+      <section class="ports-section">
+        <div class="port-heading">
+          <h2>端口状态</h2>
+          <span class="port-count">2 个已连接 · 1 个未连接</span>
+        </div>
+        <div class="port-list">
+          <article class="port connected device">
+            <div class="port-head">
+              <div class="port-icon" aria-hidden="true">⎋</div>
+              <div class="port-name">Port2 (USB-C) <span>— F50</span></div>
+              <div class="connection-badge">已连接</div>
+            </div>
+            <div class="metrics">
+              <div><div class="metric-value">1.41 W</div><div class="metric-label">Mac 输出</div></div>
+              <div><div class="metric-value">5.13 V</div><div class="metric-label">端口电压</div></div>
+              <div><div class="metric-value">0.274 A</div><div class="metric-label">端口电流</div></div>
+            </div>
+            <div class="port-meta">480 Mbps · USB 2.0 · 插头：正向（CC1）</div>
+            <div class="port-rules">
+              <span class="rule on">✓ 插入时防睡眠</span>
+              <span class="rule">○ 插入时合盖不休眠</span>
+            </div>
+          </article>
+
+          <article class="port connected input">
+            <div class="port-head">
+              <div class="port-icon" aria-hidden="true">⚡</div>
+              <div class="port-name">MagSafe <span>— 充电中</span></div>
+              <div class="connection-badge">Mac 充电输入</div>
+            </div>
+            <div class="metrics">
+              <div><div class="metric-value">12.9 W</div><div class="metric-label">当前输入</div></div>
+              <div><div class="metric-value">65 W</div><div class="metric-label">充电器额定</div></div>
+              <div><div class="metric-value">19.76 V</div><div class="metric-label">输入电压</div></div>
+              <div><div class="metric-value">0.65 A</div><div class="metric-label">输入电流</div></div>
+            </div>
+            <div class="port-meta">MagSafe 充电连接　›</div>
+          </article>
+
+          <article class="port offline">
+            <div class="port-icon" aria-hidden="true">◌</div>
+            <div class="port-name">Port1 (USB-C)</div>
+            <div class="connection-badge">未连接</div>
+          </article>
+        </div>
+      </section>
+
+      <div class="divider"></div>
+      <footer class="footer-row">
+        <button class="footer-link" id="aboutButton">Yurain · 运行控制预览</button>
+        <button class="footer-link quit" id="quitButton">退出</button>
+      </footer>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    const guard = {
+      control: document.getElementById('guardControl'),
+      state: document.getElementById('guardState'),
+      button: document.getElementById('guardButton'),
+      summary: document.getElementById('guardSummary')
+    };
+    const lid = {
+      control: document.getElementById('lidControl'),
+      state: document.getElementById('lidState'),
+      button: document.getElementById('lidButton'),
+      summary: document.getElementById('lidSummary')
+    };
+    const overall = document.getElementById('overallStatus');
+    const toast = document.getElementById('toast');
+    let toastTimer;
+
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+    }
+
+    function updateOverall() {
+      const guardOn = guard.control.classList.contains('active');
+      const lidOn = lid.control.classList.contains('active');
+      overall.querySelector('span:last-child').textContent = lidOn ? '合盖运行中' : (guardOn ? '运行正常' : '系统将正常睡眠');
+      overall.style.color = lidOn ? 'var(--orange)' : (guardOn ? 'var(--green)' : 'var(--muted)');
+    }
+
+    guard.button.addEventListener('click', () => {
+      const active = guard.control.classList.toggle('active');
+      guard.state.textContent = active ? '已开启' : '已关闭';
+      guard.button.textContent = active ? '关闭' : '开启';
+      guard.summary.textContent = active ? '已开启' : '已关闭';
+      updateOverall();
+      showToast(active ? '已开启防止自动睡眠' : '已关闭防止自动睡眠');
+    });
+
+    lid.button.addEventListener('click', () => {
+      const active = lid.control.classList.toggle('active');
+      lid.state.textContent = active ? '已开启' : '已关闭';
+      lid.button.textContent = active ? '关闭' : '开启';
+      lid.summary.textContent = active ? '已开启' : '已关闭';
+      updateOverall();
+      showToast(active ? '预览：已开启合盖继续运行' : '已关闭合盖继续运行');
+    });
+
+    document.getElementById('sleepButton').addEventListener('click', () => showToast('预览：将立即关闭屏幕'));
+    document.getElementById('settingsButton').addEventListener('click', () => showToast('预览：打开设置'));
+    document.getElementById('aboutButton').addEventListener('click', () => showToast('这是 UI 方案预览，不会修改系统设置'));
+    document.getElementById('quitButton').addEventListener('click', () => showToast('预览模式不会退出应用'));
+  </script>
+</body>
+</html>
